@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 )
 
 // isMakeOrAppend reports whether x is a make()/append() call needing
@@ -102,13 +103,49 @@ func (e *emitter) stmt(s ast.Stmt) error {
 			return e.refuse(s.Pos(), "return with live goroutines/channels not yet supported")
 		}
 		if len(st.Results) == 0 {
+			if e.multi && e.curRetStruct != "" {
+				return e.refuse(s.Pos(), "naked returns not yet supported")
+			}
 			e.line("return;")
 			return nil
 		}
 		if len(st.Results) > 1 {
-			return e.refuse(s.Pos(), "multiple return values not yet supported")
+			if !e.multi || e.curRetStruct == "" {
+				return e.refuse(s.Pos(), "multiple return values not yet supported")
+			}
+			if len(st.Results) != len(e.curResults) {
+				return e.refuse(s.Pos(), "return value count does not match the signature")
+			}
+			parts := make([]string, len(st.Results))
+			for i, r := range st.Results {
+				v, err := e.resultValue(r, e.curResults[i])
+				if err != nil {
+					return err
+				}
+				parts[i] = resultFieldName(e.curResults, i) + ": " + v
+			}
+			e.line("return %s { %s };", e.curRetStruct, strings.Join(parts, ", "))
+			return nil
 		}
-		v, err := e.expr(st.Results[0])
+		if e.multi {
+			// return f() where f returns the same multi-result shape: the
+			// call already yields the generated result struct.
+			if tup, ok := e.info.TypeOf(st.Results[0]).(*types.Tuple); ok && tup.Len() > 1 {
+				v, err := e.expr(st.Results[0])
+				if err != nil {
+					return err
+				}
+				e.line("return %s;", v)
+				return nil
+			}
+		}
+		var v string
+		var err error
+		if e.multi && len(e.curResults) == 1 {
+			v, err = e.resultValue(st.Results[0], e.curResults[0])
+		} else {
+			v, err = e.expr(st.Results[0])
+		}
 		if err != nil {
 			return err
 		}
@@ -206,6 +243,15 @@ func (e *emitter) zeroValue(t types.Type) (string, bool) {
 	return "", false
 }
 
+// resultValue emits one return value; a nil in an error position becomes
+// the gostd nil error literal (0 as ptr).
+func (e *emitter) resultValue(x ast.Expr, t types.Type) (string, error) {
+	if id, ok := x.(*ast.Ident); ok && id.Name == "nil" && isErrorType(t) {
+		return "0 as ptr", nil
+	}
+	return e.expr(x)
+}
+
 func (e *emitter) bindValue(name string, val ast.Expr, define bool) error {
 	if c := asCall(val); c != nil {
 		switch builtinName(c) {
@@ -247,6 +293,11 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 	if len(st.Rhs) == 1 {
 		if chX, isRecv := recvChan(st.Rhs[0]); isRecv {
 			return e.recvAssign(st.Lhs, chX, st.Tok == token.DEFINE, st.Pos())
+		}
+	}
+	if e.multi && (st.Tok == token.DEFINE || st.Tok == token.ASSIGN) {
+		if handled, err := e.multiAssign(st); handled || err != nil {
+			return err
 		}
 	}
 	if len(st.Lhs) != 1 || len(st.Rhs) != 1 {
@@ -349,6 +400,80 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 	default:
 		return e.refuse(st.Pos(), "unsupported assignment target %T", lhs)
 	}
+}
+
+// multiAssign handles gate-0 multi-target assignments in multi-package
+// mode: destructuring a multi-result call, and parallel assignment where
+// every right-hand side is evaluated before any target is written.
+func (e *emitter) multiAssign(st *ast.AssignStmt) (bool, error) {
+	define := st.Tok == token.DEFINE
+	// Case A: destructure a single multi-result call.
+	if len(st.Rhs) == 1 && len(st.Lhs) > 1 {
+		tup, ok := e.info.TypeOf(st.Rhs[0]).(*types.Tuple)
+		if !ok || tup.Len() != len(st.Lhs) {
+			return false, nil
+		}
+		cv, err := e.expr(st.Rhs[0])
+		if err != nil {
+			return true, err
+		}
+		if cv == "" {
+			return true, e.refuse(st.Pos(), "cannot destructure this call")
+		}
+		resTypes := make([]types.Type, tup.Len())
+		for i := range resTypes {
+			resTypes[i] = tup.At(i).Type()
+		}
+		tmp := e.tmp()
+		e.line("let %s = %s;", tmp, cv)
+		for i, lhs := range st.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok {
+				return true, e.refuse(lhs.Pos(), "destructuring into non-name targets not yet supported")
+			}
+			if id.Name == "_" {
+				continue
+			}
+			e.bind(id.Name, tmp+"."+resultFieldName(resTypes, i), define)
+		}
+		return true, nil
+	}
+	// Case B: parallel assignment (a, b = b, a and friends).
+	if len(st.Lhs) > 1 && len(st.Lhs) == len(st.Rhs) {
+		vals := make([]string, len(st.Rhs))
+		for i, rhs := range st.Rhs {
+			if c := asCall(rhs); c != nil {
+				if bn := builtinName(c); bn == "make" || bn == "append" {
+					return true, e.refuse(rhs.Pos(), "multiple assignment with %s not yet supported", bn)
+				}
+			}
+			v, err := e.expr(rhs)
+			if err != nil {
+				return true, err
+			}
+			if v == "" {
+				return true, e.refuse(rhs.Pos(), "unsupported right-hand side in multiple assignment")
+			}
+			vals[i] = v
+		}
+		tmps := make([]string, len(vals))
+		for i, v := range vals {
+			tmps[i] = e.tmp()
+			e.line("let %s = %s;", tmps[i], v)
+		}
+		for i, lhs := range st.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok {
+				return true, e.refuse(lhs.Pos(), "multiple assignment to non-name targets not yet supported")
+			}
+			if id.Name == "_" {
+				continue
+			}
+			e.bind(id.Name, tmps[i], define)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func compoundOp(t token.Token) (string, bool) {

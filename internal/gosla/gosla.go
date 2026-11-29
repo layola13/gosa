@@ -35,6 +35,23 @@ type emitter struct {
 	scopes    []goScope // goroutine/channel lifetime scopes (emit_chan.go)
 	fnBase    int       // scopes index where the current function starts
 	loopDepth int
+
+	// Multi-package mode (TranspileDir). When multi is false every gate-0
+	// behaviour below is inert and the single-file path is byte-identical.
+	multi        bool
+	mainPkg      *types.Package          // the module's main package (prefix "")
+	localPkgs    map[*types.Package]bool // packages actually emitted into the splice
+	curResults   []types.Type            // result types of the function being emitted
+	curRetStruct string                  // generated result struct name, "" when <= 1 result
+	retDecls     []string                // generated result struct declarations (unit prelude)
+}
+
+// isLocalPkg reports whether pkg's symbols are present in the splice.
+// Symbols from any other package (e.g. the standard library, which is only
+// type-checked through compiled archives) must be refused, never emitted
+// as dangling references.
+func (e *emitter) isLocalPkg(pkg *types.Package) bool {
+	return pkg != nil && e.localPkgs[pkg]
 }
 
 func (e *emitter) refuse(pos token.Pos, format string, args ...any) *Refusal {
@@ -118,6 +135,12 @@ func (e *emitter) refuseInterfaces() error {
 		if _, isIface := tv.Type.Underlying().(*types.Interface); !isIface {
 			continue
 		}
+		// Gate 0 (multi-package mode only): the builtin error type is
+		// exempt — it maps to the gostd GosError ptr convention (see
+		// DESIGN.md section 3). Named interfaces and any stay refused.
+		if e.multi && isErrorType(tv.Type) {
+			continue
+		}
 		if first == nil || expr.Pos() < first.Pos() {
 			first = expr
 		}
@@ -128,10 +151,69 @@ func (e *emitter) refuseInterfaces() error {
 	return e.refuse(first.Pos(), "interface/any: no dynamic-value surface in sla_std yet (frontend does not rebuild dynamic-value lowering; see LANG-CANDIDATE-SLA-STD-DYN)")
 }
 
+// isErrorType reports whether t is exactly the builtin error type.
+func isErrorType(t types.Type) bool {
+	return t == types.Universe.Lookup("error").Type()
+}
+
+// prefixOf returns the SLA name prefix for symbols of pkg in multi-package
+// mode: "" for the main package (and whenever multi is off), else "<pkg>_".
+func (e *emitter) prefixOf(pkg *types.Package) string {
+	if !e.multi || pkg == nil || pkg == e.mainPkg {
+		return ""
+	}
+	return pkg.Name() + "_"
+}
+
+// mangle maps a package-level object to its SLA name in the splice.
+func (e *emitter) mangle(obj types.Object) string {
+	return e.prefixOf(obj.Pkg()) + obj.Name()
+}
+
+// typeName maps a named type to its SLA name (package-prefixed when the
+// type lives in a non-main local package).
+func (e *emitter) typeName(named *types.Named) string {
+	return e.mangle(named.Obj())
+}
+
+// methodName maps a method (a *types.Func with a receiver) to its SLA free
+// function name: <pfx><RecvType>_<Method>.
+func (e *emitter) methodName(fn *types.Func) string {
+	sig := fn.Type().(*types.Signature)
+	recv := sig.Recv().Type()
+	if ptr, ok := recv.(*types.Pointer); ok {
+		recv = ptr.Elem()
+	}
+	named := recv.(*types.Named)
+	return e.prefixOf(fn.Pkg()) + named.Obj().Name() + "_" + fn.Name()
+}
+
+// resultFieldName names field i of a generated result struct: error-typed
+// results are "err" (then err1, ...), all others are r<position>.
+func resultFieldName(res []types.Type, i int) string {
+	if isErrorType(res[i]) {
+		n := 0
+		for j := 0; j < i; j++ {
+			if isErrorType(res[j]) {
+				n++
+			}
+		}
+		if n == 0 {
+			return "err"
+		}
+		return fmt.Sprintf("err%d", n)
+	}
+	return fmt.Sprintf("r%d", i)
+}
+
 // slaType maps a Go type to its SLA annotation; ok=false when unmapped.
 func (e *emitter) slaType(t types.Type) (string, bool) {
 	if t == nil {
 		return "", false
+	}
+	if isErrorType(t) {
+		// gostd convention: an error value is a GosError ptr; nil == 0 as ptr.
+		return "ptr", true
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
@@ -166,12 +248,18 @@ func (e *emitter) slaType(t types.Type) (string, bool) {
 		}
 	case *types.Struct:
 		if named, ok := t.(*types.Named); ok {
-			return named.Obj().Name(), true
+			if e.multi && !e.isLocalPkg(named.Obj().Pkg()) {
+				return "", false
+			}
+			return e.typeName(named), true
 		}
 	}
 	if named, ok := t.(*types.Named); ok {
 		if _, isStruct := t.Underlying().(*types.Struct); isStruct {
-			return named.Obj().Name(), true
+			if e.multi && !e.isLocalPkg(named.Obj().Pkg()) {
+				return "", false
+			}
+			return e.typeName(named), true
 		}
 	}
 	return "", false
@@ -230,7 +318,13 @@ func (e *emitter) genDecl(d *ast.GenDecl) error {
 			if !ok {
 				return e.refuse(ts.Pos(), "only struct type declarations are supported (%q)", ts.Name.Name)
 			}
-			e.line("struct %s {", ts.Name.Name)
+			declName := ts.Name.Name
+			if e.multi {
+				if obj, ok := e.info.Defs[ts.Name].(*types.TypeName); ok {
+					declName = e.typeName(obj.Type().(*types.Named))
+				}
+			}
+			e.line("struct %s {", declName)
 			e.ind++
 			for _, f := range st.Fields.List {
 				ft, okk := e.slaType(e.info.TypeOf(f.Type))
@@ -252,6 +346,9 @@ func (e *emitter) genDecl(d *ast.GenDecl) error {
 }
 
 func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
+	if e.multi {
+		return e.funcDeclMulti(fn)
+	}
 	if fn.Recv != nil {
 		return e.refuse(fn.Pos(), "methods not yet supported")
 	}
@@ -306,6 +403,110 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 	e.ind--
 	e.line("}")
 	e.sb.WriteString("\n")
+	return nil
+}
+
+// funcDeclMulti emits a function or method in multi-package mode (gate 0):
+// value-receiver methods become prefixed free functions, and functions with
+// more than one result return a generated result struct (gostd convention).
+func (e *emitter) funcDeclMulti(fn *ast.FuncDecl) error {
+	obj, ok := e.info.Defs[fn.Name].(*types.Func)
+	if !ok {
+		return e.refuse(fn.Pos(), "function %q has no type information", fn.Name.Name)
+	}
+	sig := obj.Type().(*types.Signature)
+	name := e.mangle(obj)
+	var params []string
+
+	if recv := sig.Recv(); recv != nil {
+		named, ok := recv.Type().(*types.Named)
+		if !ok {
+			if _, isPtr := recv.Type().(*types.Pointer); isPtr {
+				return e.refuse(fn.Pos(), "pointer receiver methods not yet supported (gate 0 increment 2)")
+			}
+			return e.refuse(fn.Pos(), "methods on non-named receiver types not yet supported")
+		}
+		recvName := recv.Name()
+		if recvName == "" {
+			recvName = "recv"
+		}
+		params = append(params, recvName+": "+e.typeName(named))
+		name = e.methodName(obj)
+	}
+
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := sig.Params().At(i)
+		pt, ok := e.slaType(p.Type())
+		if !ok {
+			return e.refuse(fn.Pos(), "unsupported param type (func %q)", fn.Name.Name)
+		}
+		pname := p.Name()
+		if pname == "" {
+			pname = fmt.Sprintf("arg%d", i)
+		}
+		params = append(params, pname+": "+pt)
+	}
+
+	res := sig.Results()
+	e.curResults = nil
+	e.curRetStruct = ""
+	for i := 0; i < res.Len(); i++ {
+		e.curResults = append(e.curResults, res.At(i).Type())
+	}
+	ret := "void"
+	switch {
+	case res.Len() == 1:
+		rt, ok := e.slaType(res.At(0).Type())
+		if !ok {
+			return e.refuse(fn.Type.Results.Pos(), "unsupported result type (func %q)", fn.Name.Name)
+		}
+		ret = rt
+	case res.Len() > 1:
+		fields := make([]string, res.Len())
+		for i := 0; i < res.Len(); i++ {
+			rt, ok := e.slaType(res.At(i).Type())
+			if !ok {
+				return e.refuse(fn.Type.Results.Pos(), "unsupported result type (func %q)", fn.Name.Name)
+			}
+			fields[i] = resultFieldName(e.curResults, i) + ": " + rt
+		}
+		e.curRetStruct = "__ret_" + name
+		decl := "struct " + e.curRetStruct + " {\n"
+		for _, f := range fields {
+			decl += "    " + f + ",\n"
+		}
+		decl += "}\n"
+		e.retDecls = append(e.retDecls, decl)
+		ret = e.curRetStruct
+	}
+
+	isMain := fn.Name.Name == "main" && obj.Pkg() == e.mainPkg
+	if isMain {
+		if len(params) > 0 || res.Len() > 0 {
+			return e.refuse(fn.Pos(), "main must have no params or results")
+		}
+		ret = "i32"
+		e.curResults = nil
+		e.curRetStruct = ""
+	}
+	e.line("fn %s(%s) -> %s {", name, strings.Join(params, ", "), ret)
+	e.ind++
+	e.fnBase = len(e.scopes)
+	e.pushScope()
+	if fn.Body != nil {
+		if err := e.block(fn.Body, false); err != nil {
+			return err
+		}
+	}
+	e.popScopeEmitCleanup()
+	if isMain {
+		e.line("return 0;")
+	}
+	e.ind--
+	e.line("}")
+	e.sb.WriteString("\n")
+	e.curResults = nil
+	e.curRetStruct = ""
 	return nil
 }
 

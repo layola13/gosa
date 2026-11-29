@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 func (e *emitter) expr(x ast.Expr) (string, error) {
 	switch ex := x.(type) {
 	case *ast.BasicLit:
@@ -49,6 +48,27 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		if ex.Op == token.ADD && (e.isString(e.info.TypeOf(ex.X)) || e.isString(e.info.TypeOf(ex.Y))) {
 			return "", e.refuse(x.Pos(), "string concatenation not yet supported (needs an SLA-level Str concat surface)")
 		}
+		if e.multi && (ex.Op == token.EQL || ex.Op == token.NEQ) {
+			// err == nil / err != nil, against the gostd nil error (0 as ptr).
+			isNilIdent := func(x ast.Expr) bool {
+				id, ok := x.(*ast.Ident)
+				return ok && id.Name == "nil"
+			}
+			var other ast.Expr
+			switch {
+			case isNilIdent(ex.X) && isErrorType(e.info.TypeOf(ex.Y)):
+				other = ex.Y
+			case isNilIdent(ex.Y) && isErrorType(e.info.TypeOf(ex.X)):
+				other = ex.X
+			}
+			if other != nil {
+				ov, err := e.expr(other)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("(%s %s 0 as ptr)", ov, ex.Op), nil
+			}
+		}
 		l, err := e.expr(ex.X)
 		if err != nil {
 			return "", err
@@ -68,6 +88,23 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	case *ast.IndexExpr:
 		return e.indexExpr(ex)
 	case *ast.SelectorExpr:
+		if e.multi {
+			if id, ok := ex.X.(*ast.Ident); ok {
+				if _, isPkg := e.info.Uses[id].(*types.PkgName); isPkg {
+					obj := e.info.Uses[ex.Sel]
+					if _, isConst := obj.(*types.Const); isConst {
+						if lit, okk := constLiteral(obj); okk {
+							return lit, nil
+						}
+						return "", e.refuse(x.Pos(), "unsupported constant %q (only int/bool/string constants fold)", ex.Sel.Name)
+					}
+					return "", e.refuse(x.Pos(), "package-level variables not yet supported (gate 0 increment 3)")
+				}
+			}
+			if sel := e.info.Selections[ex]; sel != nil && sel.Kind() == types.MethodVal {
+				return "", e.refuse(x.Pos(), "method values not yet supported (gate 1)")
+			}
+		}
 		xv, err := e.expr(ex.X)
 		if err != nil {
 			return "", err
@@ -116,6 +153,9 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
 		if !ok {
 			return "", e.refuse(ex.Pos(), "anonymous struct literals not yet supported")
 		}
+		if e.multi && !e.isLocalPkg(named.Obj().Pkg()) {
+			return "", e.refuse(ex.Pos(), "composite literal of type %s not yet supported (package is not in the transpile set)", named.Obj().Name())
+		}
 		fields := make([]string, u.NumFields())
 		vals := make([]string, u.NumFields())
 		for i := 0; i < u.NumFields(); i++ {
@@ -147,7 +187,7 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
 		for i := range fields {
 			parts = append(parts, fields[i]+": "+vals[i])
 		}
-		return fmt.Sprintf("%s { %s }", named.Obj().Name(), strings.Join(parts, ", ")), nil
+		return fmt.Sprintf("%s { %s }", e.typeName(named), strings.Join(parts, ", ")), nil
 	case *types.Array:
 		ez, _ := e.zeroValue(u.Elem())
 		vals := make([]string, u.Len())
@@ -208,6 +248,47 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 			}
 			return "", nil
 		}
+		if e.multi {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				if _, isPkg := e.info.Uses[id].(*types.PkgName); isPkg {
+					fnObj, ok := e.info.Uses[sel.Sel].(*types.Func)
+					if !ok {
+						return "", e.refuse(c.Pos(), "unsupported package-level call target %q", sel.Sel.Name)
+					}
+					if !e.isLocalPkg(fnObj.Pkg()) {
+						return "", e.refuse(c.Pos(), "calls into package %q are not supported (package is not in the transpile set; gostd selector mapping is a separate increment)", fnObj.Pkg().Path())
+					}
+					args, err := e.callArgs(c)
+					if err != nil {
+						return "", err
+					}
+					return e.mangle(fnObj) + "(" + strings.Join(args, ", ") + ")", nil
+				}
+			}
+			if s := e.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+				fnObj, ok := s.Obj().(*types.Func)
+				if !ok {
+					return "", e.refuse(c.Pos(), "unsupported method call")
+				}
+				msig := fnObj.Type().(*types.Signature)
+				if _, isPtr := msig.Recv().Type().(*types.Pointer); isPtr {
+					return "", e.refuse(c.Pos(), "pointer receiver method calls not yet supported (gate 0 increment 2)")
+				}
+				if _, isPtr := e.info.TypeOf(sel.X).(*types.Pointer); isPtr {
+					return "", e.refuse(c.Pos(), "method calls on pointer values not yet supported (gate 0 increment 2)")
+				}
+				recv, err := e.expr(sel.X)
+				if err != nil {
+					return "", err
+				}
+				args, err := e.callArgs(c)
+				if err != nil {
+					return "", err
+				}
+				all := append([]string{recv}, args...)
+				return e.methodName(fnObj) + "(" + strings.Join(all, ", ") + ")", nil
+			}
+		}
 		return "", e.refuse(c.Pos(), "unsupported selector call")
 	}
 	id, ok := c.Fun.(*ast.Ident)
@@ -227,13 +308,28 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 	case "append", "make", "delete":
 		return "", e.refuse(c.Pos(), "%s is only supported in statement position", id.Name)
 	}
+	args, err := e.callArgs(c)
+	if err != nil {
+		return "", err
+	}
+	callee := id.Name
+	if e.multi {
+		if fnObj, ok := e.info.Uses[id].(*types.Func); ok {
+			callee = e.mangle(fnObj)
+		}
+	}
+	return fmt.Sprintf("%s(%s)", callee, strings.Join(args, ", ")), nil
+}
+
+// callArgs emits the argument expressions of a call.
+func (e *emitter) callArgs(c *ast.CallExpr) ([]string, error) {
 	var args []string
 	for _, a := range c.Args {
 		v, err := e.expr(a)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		args = append(args, v)
 	}
-	return fmt.Sprintf("%s(%s)", id.Name, strings.Join(args, ", ")), nil
+	return args, nil
 }

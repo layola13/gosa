@@ -1,11 +1,13 @@
 // gosla — go → sla frontend CLI (thin dispatch).
-// Usage: gosla emit <file.go> [-o <out.sla>]
+// Usage: gosla emit <file.go|module-dir> [-o <out.sla>]
 // Exit: 0 ok, 1 refused (positioned diagnostic on stderr), 2 usage/IO error.
 package main
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/layola13/gosa/internal/gosla"
 )
@@ -20,6 +22,10 @@ func runMain(args []string) int {
 		return 2
 	}
 	src := args[1]
+	dirMode := false
+	if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+		dirMode = true
+	}
 	out := ""
 	for i := 2; i < len(args); i++ {
 		if args[i] == "-o" && i+1 < len(args) {
@@ -31,9 +37,19 @@ func runMain(args []string) int {
 		}
 	}
 	if out == "" {
-		out = src[:len(src)-3] + ".sla"
+		if dirMode {
+			out = filepath.Base(filepath.Clean(src)) + ".sla"
+		} else {
+			out = strings.TrimSuffix(src, ".go") + ".sla"
+		}
 	}
-	sla, err := gosla.Transpile(src)
+	var sla string
+	var err error
+	if dirMode {
+		sla, err = gosla.TranspileDir(src)
+	} else {
+		sla, err = gosla.Transpile(src)
+	}
 	if err != nil {
 		if re, ok := err.(*gosla.Refusal); ok {
 			fmt.Fprintln(os.Stderr, re.Error())
