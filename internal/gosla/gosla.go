@@ -44,6 +44,21 @@ type emitter struct {
 	curResults   []types.Type            // result types of the function being emitted
 	curRetStruct string                  // generated result struct name, "" when <= 1 result
 	retDecls     []string                // generated result struct declarations (unit prelude)
+	useErrors    bool                    // an errors.New / Error() mapping was emitted (needs the Str->bytes import)
+
+	// Per-function state (multi mode only), computed by analyzeFunc.
+	hoist     []hoistLine             // statement lines to emit before the next e.line call
+	addrVars  map[types.Object]bool   // locals stored as *T (address-taken storage model)
+	addrStore map[types.Object]string // storage name for addrVars whose Go name holds the value (params/receiver)
+	litStr    map[types.Object]bool   // string locals whose every definition is a string literal
+	strVec    map[types.Object]bool   // string locals holding a go_errors_error_string Vec<u8>
+	curParams map[types.Object]bool   // params + receiver of the function being emitted
+}
+
+// hoistLine is one pending statement line, emitted at a relative indent.
+type hoistLine struct {
+	rel  int
+	text string
 }
 
 // isLocalPkg reports whether pkg's symbols are present in the splice.
@@ -59,9 +74,36 @@ func (e *emitter) refuse(pos token.Pos, format string, args ...any) *Refusal {
 }
 
 func (e *emitter) line(format string, args ...any) {
+	e.flushHoist()
+	e.rawLine(fmt.Sprintf(format, args...))
+}
+
+func (e *emitter) rawLine(s string) {
 	e.sb.WriteString(strings.Repeat("    ", e.ind))
-	e.sb.WriteString(fmt.Sprintf(format, args...))
+	e.sb.WriteString(s)
 	e.sb.WriteString("\n")
+}
+
+// flushHoist emits statement lines that expression emission deferred
+// (the errors.New Str->Vec<u8> bridge is a statement block, but it is
+// produced while evaluating an expression). Hoisted lines always belong
+// to the statement whose line is about to be written, so e.line flushes
+// them first. flushHoist itself writes raw lines, never via e.line.
+func (e *emitter) flushHoist() {
+	if len(e.hoist) == 0 {
+		return
+	}
+	pending := e.hoist
+	e.hoist = nil
+	for _, h := range pending {
+		e.sb.WriteString(strings.Repeat("    ", e.ind+h.rel))
+		e.sb.WriteString(h.text)
+		e.sb.WriteString("\n")
+	}
+}
+
+func (e *emitter) hoistLine(rel int, format string, args ...any) {
+	e.hoist = append(e.hoist, hoistLine{rel: rel, text: fmt.Sprintf(format, args...)})
 }
 
 func (e *emitter) tmp() string {
@@ -242,6 +284,17 @@ func (e *emitter) slaType(t types.Type) (string, bool) {
 			e.useChan = true
 			return "Chan<" + et + ">", true
 		}
+	case *types.Pointer:
+		// Gate 0 increment 2 (multi mode only): pointers to local named
+		// struct types map to SLA raw pointers (*T, Box-backed). Pointers
+		// to anything else have no surface yet.
+		if e.multi {
+			if named, ok := u.Elem().(*types.Named); ok {
+				if _, isStruct := named.Underlying().(*types.Struct); isStruct && e.isLocalPkg(named.Obj().Pkg()) {
+					return "*" + e.typeName(named), true
+				}
+			}
+		}
 	case *types.Array:
 		if et, ok := e.slaType(u.Elem()); ok {
 			return fmt.Sprintf("[%s; %d]", et, u.Len()), true
@@ -419,18 +472,22 @@ func (e *emitter) funcDeclMulti(fn *ast.FuncDecl) error {
 	var params []string
 
 	if recv := sig.Recv(); recv != nil {
-		named, ok := recv.Type().(*types.Named)
-		if !ok {
-			if _, isPtr := recv.Type().(*types.Pointer); isPtr {
-				return e.refuse(fn.Pos(), "pointer receiver methods not yet supported (gate 0 increment 2)")
-			}
-			return e.refuse(fn.Pos(), "methods on non-named receiver types not yet supported")
-		}
 		recvName := recv.Name()
 		if recvName == "" {
 			recvName = "recv"
 		}
-		params = append(params, recvName+": "+e.typeName(named))
+		if ptr, isPtr := recv.Type().(*types.Pointer); isPtr {
+			// Gate 0 increment 2: pointer receivers map to *T params.
+			named, ok := ptr.Elem().(*types.Named)
+			if !ok {
+				return e.refuse(fn.Pos(), "pointer receiver on a non-named type not yet supported")
+			}
+			params = append(params, recvName+": *"+e.typeName(named))
+		} else if named, ok := recv.Type().(*types.Named); ok {
+			params = append(params, recvName+": "+e.typeName(named))
+		} else {
+			return e.refuse(fn.Pos(), "methods on non-named receiver types not yet supported")
+		}
 		name = e.methodName(obj)
 	}
 
@@ -493,6 +550,20 @@ func (e *emitter) funcDeclMulti(fn *ast.FuncDecl) error {
 	e.ind++
 	e.fnBase = len(e.scopes)
 	e.pushScope()
+	e.analyzeFunc(fn, sig)
+	// Address-taken params/receiver are re-stored as Box pointers under a
+	// fresh name at the top of the body (see DESIGN gate 0 increment 2).
+	if r := sig.Recv(); r != nil {
+		if store, ok := e.addrStore[r]; ok {
+			e.line("let %s = Box::into_raw(Box::new(%s));", store, r.Name())
+		}
+	}
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := sig.Params().At(i)
+		if store, ok := e.addrStore[p]; ok {
+			e.line("let %s = Box::into_raw(Box::new(%s));", store, p.Name())
+		}
+	}
 	if fn.Body != nil {
 		if err := e.block(fn.Body, false); err != nil {
 			return err

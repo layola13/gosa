@@ -137,7 +137,7 @@ func TranspileDir(root string) (string, error) {
 		localSet[u.pkg] = true
 	}
 	var out strings.Builder
-	useVec, useMap, useChan := false, false, false
+	useVec, useMap, useChan, useErrors := false, false, false, false
 	for _, u := range imp.order {
 		e := &emitter{fset: fset, info: u.info, multi: true, mainPkg: mainPkg, localPkgs: localSet}
 		if err := e.refuseInterfaces(); err != nil {
@@ -167,10 +167,17 @@ func TranspileDir(root string) (string, error) {
 		useVec = useVec || e.useVec
 		useMap = useMap || e.useMap
 		useChan = useChan || e.useChan
+		useErrors = useErrors || e.useErrors
 	}
 	hdr := "@import \"sa_std/io/print.sai\"\n@import \"sa_std/fmt.sai\"\n"
 	if useVec {
 		hdr += "@import \"sa_std/vec.sa\"\n"
+	}
+	if useErrors {
+		// The errors.New bridge calls .as_bytes() on string literals,
+		// whose STR_AS_BYTES macro lives in the string macro file (the
+		// string.sai shim carries only the extern surface).
+		hdr += "@import \"sa_std/string/string/string.sa\"\n"
 	}
 	if useMap {
 		hdr += "@import \"sa_std/hashmap.sa\"\n@import \"sa_std/core/option.sa\"\n"

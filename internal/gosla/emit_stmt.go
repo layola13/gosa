@@ -75,15 +75,20 @@ func (e *emitter) stmt(s ast.Stmt) error {
 			vs := spec.(*ast.ValueSpec)
 			for i, n := range vs.Names {
 				if i < len(vs.Values) {
-					if err := e.bindValue(n.Name, vs.Values[i], true); err != nil {
+					if err := e.bindValue(n, vs.Values[i], true); err != nil {
 						return err
 					}
 				} else {
 					zt, ok := e.zeroValue(e.info.TypeOf(vs.Type))
+					if !ok && e.multi {
+						// Gate 0: struct zero values render as a
+						// zero composite literal in multi mode.
+						zt, ok = e.zeroStructLit(e.info.TypeOf(vs.Type))
+					}
 					if !ok {
 						return e.refuse(s.Pos(), "var without value of this type not yet supported")
 					}
-					e.bind(n.Name, zt, true)
+					e.bindVar(n, zt, true)
 				}
 			}
 		}
@@ -252,11 +257,11 @@ func (e *emitter) resultValue(x ast.Expr, t types.Type) (string, error) {
 	return e.expr(x)
 }
 
-func (e *emitter) bindValue(name string, val ast.Expr, define bool) error {
+func (e *emitter) bindValue(id *ast.Ident, val ast.Expr, define bool) error {
 	if c := asCall(val); c != nil {
 		switch builtinName(c) {
 		case "make":
-			return e.bindMake(name, c, define)
+			return e.bindMake(id.Name, c, define)
 		case "append":
 			return e.refuse(val.Pos(), "append outside an assignment not yet supported")
 		}
@@ -265,7 +270,7 @@ func (e *emitter) bindValue(name string, val ast.Expr, define bool) error {
 	if err != nil {
 		return err
 	}
-	e.bind(name, v, define)
+	e.bindVar(id, v, define)
 	return nil
 }
 
@@ -329,10 +334,10 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 			return err
 		}
 		if st.Tok == token.DEFINE {
-			return e.bindValue(lt.Name, rhs, true)
+			return e.bindValue(lt, rhs, true)
 		}
 		if st.Tok == token.ASSIGN {
-			return e.bindValue(lt.Name, rhs, false)
+			return e.bindValue(lt, rhs, false)
 		}
 		// compound assignment on a plain variable
 		v, err := e.expr(rhs)
@@ -382,7 +387,7 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		if err != nil {
 			return err
 		}
-		xv, err := e.expr(lt.X)
+		xv, err := e.exprPlace(lt.X)
 		if err != nil {
 			return err
 		}
@@ -434,7 +439,7 @@ func (e *emitter) multiAssign(st *ast.AssignStmt) (bool, error) {
 			if id.Name == "_" {
 				continue
 			}
-			e.bind(id.Name, tmp+"."+resultFieldName(resTypes, i), define)
+			e.bindVar(id, tmp+"."+resultFieldName(resTypes, i), define)
 		}
 		return true, nil
 	}
@@ -469,7 +474,7 @@ func (e *emitter) multiAssign(st *ast.AssignStmt) (bool, error) {
 			if id.Name == "_" {
 				continue
 			}
-			e.bind(id.Name, tmps[i], define)
+			e.bindVar(id, tmps[i], define)
 		}
 		return true, nil
 	}
@@ -595,11 +600,7 @@ func (e *emitter) rangeStmt(st *ast.RangeStmt) error {
 		if isValue {
 			src = fmt.Sprintf("%s[%s]", xv, ctr)
 		}
-		if st.Tok == token.DEFINE {
-			e.line("let %s = %s;", id.Name, src)
-		} else {
-			e.line("%s = %s;", id.Name, src)
-		}
+		e.bindVar(id, src, st.Tok == token.DEFINE)
 		return nil
 	}
 	if st.Key != nil {
