@@ -133,37 +133,147 @@ func TranspileDir(root string) (string, error) {
 	}
 
 	localSet := map[*types.Package]bool{}
+	var mainUnit *pkgUnit
 	for _, u := range imp.order {
 		localSet[u.pkg] = true
+		if u.pkg == mainPkg {
+			mainUnit = u
+		}
 	}
-	var out strings.Builder
-	useVec, useMap, useChan, useErrors := false, false, false, false
+	// One emitter per unit, created up front: the globals plan
+	// (gate 0 increment 3) renders variable types through the owning
+	// unit's emitter before any unit is emitted.
+	emitters := map[*pkgUnit]*emitter{}
 	for _, u := range imp.order {
 		e := &emitter{fset: fset, info: u.info, multi: true, mainPkg: mainPkg, localPkgs: localSet}
+		emitters[u] = e
 		if err := e.refuseInterfaces(); err != nil {
 			return "", err
 		}
+	}
+	plan, err := collectGlobals(imp.order, emitters)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range emitters {
+		e.globals = plan
+		e.initSynth = plan.synthNames
+	}
+	hasGlobals := len(plan.vars) > 0
+	if plan.hasWork() {
+		// The prologue is injected into main; without a main
+		// function the initializers would silently never run.
+		found := false
+		for _, file := range mainUnit.files {
+			for _, decl := range file.Decls {
+				if fd, ok := decl.(*ast.FuncDecl); ok && fd.Name.Name == "main" && fd.Recv == nil {
+					found = true
+				}
+			}
+		}
+		if !found {
+			return "", &Refusal{Pos: token.Position{Filename: mainUnit.dir}, Msg: "GOSLA-INIT-NOMAIN: package-level variables or init() functions exist but package main has no func main to host the initialization prologue"}
+		}
+	}
+	emitUnit := func(u *pkgUnit, typesOnly, skipTypes bool) error {
+		e := emitters[u]
 		for _, file := range u.files {
 			for _, decl := range file.Decls {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
+					if typesOnly {
+						continue
+					}
+					if d.Name.Name == "init" && d.Recv == nil {
+						if obj, _ := u.info.Defs[d.Name].(*types.Func); obj != nil {
+							if _, synth := plan.synthNames[obj]; !synth {
+								continue // inlined into the prologue segment
+							}
+						}
+					}
 					if err := e.funcDecl(d); err != nil {
-						return "", err
+						return err
 					}
 				case *ast.GenDecl:
+					if d.Tok == token.TYPE {
+						if skipTypes {
+							continue
+						}
+					} else if typesOnly {
+						continue
+					}
 					if err := e.genDecl(d); err != nil {
-						return "", err
+						return err
 					}
 				default:
-					return "", e.refuse(decl.Pos(), "unsupported declaration %T", decl)
+					if typesOnly {
+						continue
+					}
+					return e.refuse(decl.Pos(), "unsupported declaration %T", decl)
 				}
 			}
 		}
+		return nil
+	}
+	textOf := func(u *pkgUnit) string {
+		e := emitters[u]
+		var b strings.Builder
 		for _, rd := range e.retDecls {
-			out.WriteString(rd)
-			out.WriteString("\n")
+			b.WriteString(rd)
+			b.WriteString("\n")
 		}
-		out.WriteString(e.sb.String())
+		b.WriteString(e.sb.String())
+		return b.String()
+	}
+	var out strings.Builder
+	for _, u := range imp.order {
+		if u == mainUnit {
+			continue
+		}
+		if err := emitUnit(u, false, false); err != nil {
+			return "", err
+		}
+		out.WriteString(textOf(u))
+	}
+	// Initialization segments in unit order, sharing one temp
+	// counter with main's body so generated names cannot collide.
+	if plan.hasWork() {
+		shared := 0
+		var pro strings.Builder
+		if hasGlobals {
+			pro.WriteString(plan.prologueHeader())
+			pro.WriteString("\n")
+		}
+		for _, u := range imp.order {
+			seg, err := emitters[u].emitSegment(u, plan, &shared)
+			if err != nil {
+				return "", err
+			}
+			pro.WriteString(seg)
+		}
+		emitters[mainUnit].prologueText = pro.String()
+		emitters[mainUnit].tmpShared = &shared
+	}
+	// Main unit last. When globals exist, its type declarations are
+	// hoisted ahead of the globals prelude: the prologue's composite
+	// literal may only name types already declared, and the globals
+	// struct itself references the main package's types.
+	if hasGlobals {
+		if err := emitUnit(mainUnit, true, false); err != nil {
+			return "", err
+		}
+		out.WriteString(textOf(mainUnit))
+		emitters[mainUnit].sb = strings.Builder{}
+		emitters[mainUnit].retDecls = nil
+		out.WriteString(plan.prelude())
+		out.WriteString("\n")
+	}
+	if err := emitUnit(mainUnit, false, hasGlobals); err != nil {
+		return "", err
+	}
+	out.WriteString(textOf(mainUnit))
+	useVec, useMap, useChan, useErrors := false, false, false, false
+	for _, e := range emitters {
 		useVec = useVec || e.useVec
 		useMap = useMap || e.useMap
 		useChan = useChan || e.useChan
@@ -172,6 +282,9 @@ func TranspileDir(root string) (string, error) {
 	hdr := "@import \"sa_std/io/print.sai\"\n@import \"sa_std/fmt.sai\"\n"
 	if useVec {
 		hdr += "@import \"sa_std/vec.sa\"\n"
+	}
+	if hasGlobals {
+		hdr += "@import \"sa_std/globals.sai\"\n@import \"sa_std/string.sa\"\n"
 	}
 	if useErrors {
 		// The errors.New bridge calls .as_bytes() on string literals,

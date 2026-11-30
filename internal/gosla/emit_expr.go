@@ -31,6 +31,11 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 			return ex.Name, nil
 		}
 		if e.multi {
+			// Package-level variable read (gate 0 increment 3): the
+			// value lives in the globals struct fetched at entry.
+			if field, isVar := e.pkgVarFieldOf(e.info.Uses[ex]); isVar {
+				return e.pkgVarValue(field, e.info.TypeOf(ex), x.Pos())
+			}
 			// Address-taken locals are stored as *T; a value read must
 			// materialize the pointee WITHOUT claiming it: a bare (*x)
 			// deref copy makes the SLA settle free the pointee (probed:
@@ -141,11 +146,26 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 						}
 						return "", e.refuse(x.Pos(), "unsupported constant %q (only int/bool/string constants fold)", ex.Sel.Name)
 					}
-					return "", e.refuse(x.Pos(), "package-level variables not yet supported (gate 0 increment 3)")
+					if field, isVar := e.pkgVarFieldOf(obj); isVar {
+						return e.pkgVarValue(field, e.info.TypeOf(ex), x.Pos())
+					}
+					return "", e.refuse(x.Pos(), "unsupported package-level selector %q (not a constant or a supported package-level variable)", ex.Sel.Name)
 				}
 			}
 			if sel := e.info.Selections[ex]; sel != nil && sel.Kind() == types.MethodVal {
 				return "", e.refuse(x.Pos(), "method values not yet supported (gate 1)")
+			}
+			// Field access rooted at a package-level variable reads
+			// through the globals struct (gate 0 increment 3); a
+			// struct-typed field is rebuilt like any struct copy.
+			if place, ok := e.pkgVarPlace(ex.X); ok {
+				place += "." + fieldName(ex.Sel.Name)
+				if t := e.info.TypeOf(ex); t != nil {
+					if _, isStruct := t.Underlying().(*types.Struct); isStruct {
+						return e.derefCopy(place, t, x.Pos())
+					}
+				}
+				return place, nil
 			}
 			// Field access on an address-taken local reads through its
 			// pointer storage (auto-deref place read), never through a
@@ -372,6 +392,9 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 						return "", e.refuse(c.Pos(), "pointer receiver method %q on a non-addressable or unsupported receiver: only plain addressable variables are supported (field/element addresses have no SLA surface)", fnObj.Name())
 					}
 					obj := e.info.Uses[id]
+					if _, isVar := e.pkgVarFieldOf(obj); isVar {
+						return "", e.refuse(c.Pos(), "pointer receiver method %q on package-level variable %q: the address of a package-level variable has no safe SLA surface (field addresses through the globals struct fault at runtime; probed)", fnObj.Name(), id.Name)
+					}
 					if obj == nil || !e.addrVars[obj] {
 						return "", e.refuse(c.Pos(), "pointer receiver method %q on %q: receiver is not an addressable local variable", fnObj.Name(), id.Name)
 					}
@@ -537,6 +560,9 @@ func (e *emitter) addressOf(ex *ast.UnaryExpr) (string, error) {
 		return "Box::into_raw(Box::new(" + lit + "))", nil
 	case *ast.Ident:
 		obj := e.info.Uses[x]
+		if _, isVar := e.pkgVarFieldOf(obj); isVar {
+			return "", e.refuse(ex.Pos(), "address of package-level variable %q is not supported: the variable lives in the heap-allocated globals struct and field addresses through it fault at runtime (probed)", x.Name)
+		}
 		if obj != nil && e.addrVars[obj] {
 			return e.addrStoreName(obj, x.Name), nil
 		}
@@ -622,6 +648,9 @@ func (e *emitter) fieldCopy(text string, t types.Type, pos token.Pos) (string, e
 func (e *emitter) ptrPlace(x ast.Expr) (string, error) {
 	switch v := unparen(x).(type) {
 	case *ast.Ident:
+		if field, isVar := e.pkgVarFieldOf(e.info.Uses[v]); isVar {
+			return "__g." + field, nil
+		}
 		if obj := e.info.Uses[v]; obj != nil && e.addrVars[obj] {
 			return e.addrStoreName(obj, v.Name), nil
 		}

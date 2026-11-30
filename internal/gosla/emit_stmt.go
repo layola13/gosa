@@ -274,6 +274,39 @@ func (e *emitter) bindValue(id *ast.Ident, val ast.Expr, define bool) error {
 	return nil
 }
 
+// bindPlace binds a value expression to an already-rendered storage
+// place (a package-level variable's globals field), with the same
+// make() handling as bindValue.
+func (e *emitter) bindPlace(place string, val ast.Expr) error {
+	if c := asCall(val); c != nil {
+		switch builtinName(c) {
+		case "make":
+			ct := e.info.TypeOf(c)
+			if ct == nil {
+				return e.refuse(c.Pos(), "make: unknown type")
+			}
+			switch ct.Underlying().(type) {
+			case *types.Slice:
+				return e.emitMakeSlice(place, c, false)
+			case *types.Map:
+				e.useMap = true
+				e.bind(place, "HashMap::new()", false)
+				return nil
+			default:
+				return e.refuse(c.Pos(), "make of %T not yet supported", ct.Underlying())
+			}
+		case "append":
+			return e.refuse(val.Pos(), "append outside an assignment not yet supported")
+		}
+	}
+	v, err := e.expr(val)
+	if err != nil {
+		return err
+	}
+	e.bind(place, v, false)
+	return nil
+}
+
 func (e *emitter) bindMake(name string, c *ast.CallExpr, define bool) error {
 	ct := e.info.TypeOf(c)
 	if ct == nil {
@@ -337,6 +370,9 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 			return e.bindValue(lt, rhs, true)
 		}
 		if st.Tok == token.ASSIGN {
+			if field, isVar := e.pkgVarFieldOf(e.info.Uses[lt]); isVar {
+				return e.bindPlace("__g."+field, rhs)
+			}
 			return e.bindValue(lt, rhs, false)
 		}
 		// compound assignment on a plain variable
@@ -348,7 +384,11 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		if !ok {
 			return e.refuse(st.Pos(), "unsupported assignment operator %s", st.Tok)
 		}
-		e.line("%s = (%s %s %s);", lt.Name, lt.Name, op, v)
+		name := lt.Name
+		if field, isVar := e.pkgVarFieldOf(e.info.Uses[lt]); isVar {
+			name = "__g." + field
+		}
+		e.line("%s = (%s %s %s);", name, name, op, v)
 		return nil
 	case *ast.IndexExpr:
 		v, err := e.expr(rhs)
@@ -383,6 +423,23 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		e.line("%s[%s] = %s;", xv, iv, v)
 		return nil
 	case *ast.SelectorExpr:
+		if place, ok := e.pkgVarPlace(lhs); ok {
+			// The target is a package-level variable or a field
+			// chain rooted at one (gate 0 increment 3).
+			if st.Tok == token.ASSIGN {
+				return e.bindPlace(place, rhs)
+			}
+			v, err := e.expr(rhs)
+			if err != nil {
+				return err
+			}
+			op, ok := compoundOp(st.Tok)
+			if !ok {
+				return e.refuse(st.Pos(), "unsupported assignment operator %s", st.Tok)
+			}
+			e.line("%s = (%s %s %s);", place, place, op, v)
+			return nil
+		}
 		v, err := e.expr(rhs)
 		if err != nil {
 			return err

@@ -137,6 +137,19 @@ func (e *emitter) analyzeFunc(fn *ast.FuncDecl, sig *types.Signature) {
 			e.addrStore[obj] = obj.Name() + "__p"
 		}
 	}
+	// Package-level state (gate 0 increment 3): a body that mentions a
+	// package-level variable needs the globals pointer at entry.
+	e.fnNeedsGlobals = false
+	if e.globals != nil {
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if _, isVar := e.pkgVarFieldOf(e.defOrUse(id)); isVar {
+					e.fnNeedsGlobals = true
+				}
+			}
+			return true
+		})
+	}
 }
 
 // defOrUse returns the types.Object an identifier defines or uses.
@@ -162,14 +175,22 @@ func (e *emitter) addrStoreName(obj types.Object, fallback string) string {
 // an addrVar allocate its Box; assignments write through the pointer.
 func (e *emitter) bindVar(id *ast.Ident, value string, define bool) {
 	if e.multi && id != nil {
-		if obj := e.defOrUse(id); obj != nil && e.addrVars[obj] {
-			store := e.addrStoreName(obj, id.Name)
-			if define {
-				e.line("let %s = Box::into_raw(Box::new(%s));", store, value)
-			} else {
-				e.line("(*%s) = %s;", store, value)
+		if obj := e.defOrUse(id); obj != nil {
+			if field, isVar := e.pkgVarFieldOf(obj); isVar {
+				// Assignment to a package-level variable writes its
+				// globals-struct field (gate 0 increment 3).
+				e.line("__g.%s = %s;", field, value)
+				return
 			}
-			return
+			if e.addrVars[obj] {
+				store := e.addrStoreName(obj, id.Name)
+				if define {
+					e.line("let %s = Box::into_raw(Box::new(%s));", store, value)
+				} else {
+					e.line("(*%s) = %s;", store, value)
+				}
+				return
+			}
 		}
 	}
 	e.bind(id.Name, value, define)
@@ -180,6 +201,9 @@ func (e *emitter) bindVar(id *ast.Ident, value string, define bool) {
 // the ordinary expression form.
 func (e *emitter) exprPlace(x ast.Expr) (string, error) {
 	if e.multi {
+		if p, ok := e.pkgVarPlace(x); ok {
+			return p, nil
+		}
 		if id, ok := unparen(x).(*ast.Ident); ok {
 			if obj := e.info.Uses[id]; obj != nil && e.addrVars[obj] {
 				return e.addrStoreName(obj, id.Name), nil

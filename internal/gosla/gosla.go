@@ -46,6 +46,20 @@ type emitter struct {
 	retDecls     []string                // generated result struct declarations (unit prelude)
 	useErrors    bool                    // an errors.New / Error() mapping was emitted (needs the Str->bytes import)
 
+	// Package-level state (gate 0 increment 3, multi mode only):
+	// globals is the whole-program plan; initSynth overrides the
+	// emitted name of return-bearing init() functions; fnNeedsGlobals
+	// is set per function by analyzeFunc when the body mentions a
+	// package-level variable; prologueText is main's initialization
+	// prologue (set on the main unit's emitter only); tmpShared, when
+	// set, is the temp counter shared between main's prologue
+	// segments and main's own body so generated names never collide.
+	globals        *globalPlan
+	initSynth      map[*types.Func]string
+	fnNeedsGlobals bool
+	prologueText   string
+	tmpShared      *int
+
 	// Per-function state (multi mode only), computed by analyzeFunc.
 	hoist     []hoistLine             // statement lines to emit before the next e.line call
 	addrVars  map[types.Object]bool   // locals stored as *T (address-taken storage model)
@@ -107,6 +121,10 @@ func (e *emitter) hoistLine(rel int, format string, args ...any) {
 }
 
 func (e *emitter) tmp() string {
+	if e.tmpShared != nil {
+		*e.tmpShared++
+		return fmt.Sprintf("__t%d", *e.tmpShared)
+	}
 	e.tmpSeq++
 	return fmt.Sprintf("__t%d", e.tmpSeq)
 }
@@ -364,6 +382,14 @@ func (e *emitter) genDecl(d *ast.GenDecl) error {
 		return nil
 	case token.CONST:
 		return nil // constants fold at use sites via go/types
+	case token.VAR:
+		if e.multi {
+			// Package-level variables are collected into the
+			// globals plan and initialized in main's prologue
+			// (gate 0 increment 3); nothing is emitted here.
+			return nil
+		}
+		return e.refuse(d.Pos(), "top-level %s declarations not yet supported", d.Tok)
 	case token.TYPE:
 		for _, spec := range d.Specs {
 			ts := spec.(*ast.TypeSpec)
@@ -469,6 +495,11 @@ func (e *emitter) funcDeclMulti(fn *ast.FuncDecl) error {
 	}
 	sig := obj.Type().(*types.Signature)
 	name := e.mangle(obj)
+	if s, ok := e.initSynth[obj]; ok {
+		// Return-bearing init(): emitted under a synthesized name
+		// and called from main's prologue (gate 0 increment 3).
+		name = s
+	}
 	var params []string
 
 	if recv := sig.Recv(); recv != nil {
@@ -563,6 +594,17 @@ func (e *emitter) funcDeclMulti(fn *ast.FuncDecl) error {
 		if store, ok := e.addrStore[p]; ok {
 			e.line("let %s = Box::into_raw(Box::new(%s));", store, p.Name())
 		}
+	}
+	if isMain && e.prologueText != "" {
+		// Package-level initialization (F2 verdict A_prologue):
+		// allocate the globals struct, then run every unit's
+		// variable initializers and init() functions in dependency
+		// order, before main's own body.
+		for _, ln := range strings.Split(strings.TrimRight(e.prologueText, "\n"), "\n") {
+			e.rawLine(ln)
+		}
+	} else if e.fnNeedsGlobals {
+		e.line("let __g = __gosla_globals();")
 	}
 	if fn.Body != nil {
 		if err := e.block(fn.Body, false); err != nil {
