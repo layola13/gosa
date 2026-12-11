@@ -422,3 +422,67 @@ func main() {
 		})
 	}
 }
+
+// TestMixedStructLiteralRefuses pins the item 2 characterisation (task
+// 170, Muse DM 47561): a mixture of field:value and value elements in a
+// struct literal is NOT a gosla miscompilation — Go rejects it, and
+// gosla rejects it identically via go/types before emit, so the
+// emitter's unkeyed-element path is unreachable for mixed literals.
+// These programs are illegal Go, so there is no goOracle leg: the
+// refusal itself is the behaviour under test.
+func TestMixedStructLiteralRefuses(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		fingerprint string
+	}{
+		{
+			name: "mixed_keyed_then_positional_refuses",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func main() {
+	t := T{B: 2, 1}
+	fmt.Println(t.A)
+	fmt.Println(t.B)
+}
+`,
+			fingerprint: "mixture of field:value and value elements in struct literal",
+		},
+		{
+			name: "mixed_positional_then_keyed_refuses",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func main() {
+	t := T{1, B: 2}
+	fmt.Println(t.A)
+	fmt.Println(t.B)
+}
+`,
+			fingerprint: "mixture of field:value and value elements in struct literal",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			_, err := gosla.Transpile(path)
+			var refuse *gosla.Refusal
+			if !errors.As(err, &refuse) || !refuse.Pos.IsValid() || !strings.Contains(refuse.Msg, tc.fingerprint) {
+				t.Errorf("wanted a positioned refusal containing %q; got %v", tc.fingerprint, err)
+			}
+			target := filepath.Join(dir, "main.sla")
+			if rc := runMain([]string{"emit", path, "-o", target}); rc != 1 {
+				t.Errorf("gosla emit exit = %d; want 1", rc)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("failed translation left an output at %s: stat error %v", target, err)
+			}
+		})
+	}
+}

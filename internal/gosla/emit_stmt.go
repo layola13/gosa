@@ -499,18 +499,29 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		if err != nil {
 			return err
 		}
-		xv, err := e.expr(lt.X)
-		if err != nil {
-			return err
-		}
 		if st.Tok != token.ASSIGN {
-			// compound on a field: p.x = p.x op v
+			// Compound on a field: render the target through
+			// lvalueOnce so a non-trivial base is evaluated exactly
+			// once (item 1: the old code emitted the base text
+			// twice, so a[marker(1)].B += 1 ran the index twice).
+			// The RHS text is computed first, as in the other
+			// assignment branches; lvalueOnce emits its binding
+			// lines before the assignment line, so at run time the
+			// base still evaluates before the RHS, in Go order.
 			op, ok := compoundOp(st.Tok)
 			if !ok {
 				return e.refuse(st.Pos(), "unsupported assignment operator %s", st.Tok)
 			}
-			e.line("%s.%s = (%s.%s %s %s);", xv, fieldName(lt.Sel.Name), xv, fieldName(lt.Sel.Name), op, v)
+			p, err := e.lvalueOnce(lt, "compound assignment")
+			if err != nil {
+				return err
+			}
+			e.line("%s = (%s %s %s);", p.text, p.read, op, v)
 			return nil
+		}
+		xv, err := e.expr(lt.X)
+		if err != nil {
+			return err
 		}
 		e.line("%s.%s = %s;", xv, fieldName(lt.Sel.Name), v)
 		return nil
@@ -547,8 +558,8 @@ func isTrivialExpr(x ast.Expr) bool {
 	return false
 }
 
-// lvaluePath is the SLA text for an IncDec target whose index
-// sub-expressions have each been evaluated exactly once.
+// lvaluePath is the SLA text for an IncDec or compound-assignment target
+// whose index sub-expressions have each been evaluated exactly once.
 type lvaluePath struct {
 	// Assignable text (a[i], s.f, *p). Empty for a map index.
 	text string
@@ -558,28 +569,32 @@ type lvaluePath struct {
 	mapBase, mapKey string
 }
 
-// lvalueOnce renders the SLA text for an IncDec target, binding every
-// non-trivial index (and every non-trivial computed base) to a temp in
-// Go evaluation order (base first, then index), so each side effect
-// fires exactly once. Pure text (identifiers, bound temps) may repeat
-// freely. A map index is not an assignable path: it reports mapBase /
-// mapKey and the caller uses the .insert() form. A map index nested
-// inside another target (m[k][j], m[k].f, *m[k]) is a positioned
-// refusal: map elements are not addressable in Go, so no valid program
-// takes a path through one.
-func (e *emitter) lvalueOnce(x ast.Expr) (lvaluePath, error) {
+// lvalueOnce renders the SLA text for an IncDec or compound-assignment
+// target, binding every non-trivial index (and every non-trivial
+// computed base) to a temp in Go evaluation order (base first, then
+// index), so each side effect fires exactly once. Pure text
+// (identifiers, bound temps) may repeat freely. A map index is not an
+// assignable path: it reports mapBase / mapKey and the caller uses the
+// .insert() form. A map index nested inside another target (m[k][j],
+// m[k].f) is a positioned refusal: map elements are not addressable in
+// Go, so no valid program takes a path through one. The one exception
+// is *m[k] (item 3): when the map value is a pointer, the pointee is
+// addressable, so the pointer value is bound to a temp and dereferenced
+// there. `what` names the operation in refusal messages ("IncDec",
+// "compound assignment").
+func (e *emitter) lvalueOnce(x ast.Expr, what string) (lvaluePath, error) {
 	switch ex := ast.Unparen(x).(type) {
 	case *ast.Ident:
 		return lvaluePath{text: ex.Name, read: ex.Name}, nil
 	case *ast.BasicLit:
 		return lvaluePath{text: ex.Value, read: ex.Value}, nil
 	case *ast.IndexExpr:
-		base, err := e.lvalueOnce(ex.X)
+		base, err := e.lvalueOnce(ex.X, what)
 		if err != nil {
 			return lvaluePath{}, err
 		}
 		if base.mapBase != "" {
-			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+			return lvaluePath{}, e.refuse(x.Pos(), "%s through a map element not yet supported", what)
 		}
 		iv, err := e.expr(ex.Index)
 		if err != nil {
@@ -601,22 +616,50 @@ func (e *emitter) lvalueOnce(x ast.Expr) (lvaluePath, error) {
 		t := fmt.Sprintf("%s[%s]", base.text, iv)
 		return lvaluePath{text: t, read: t}, nil
 	case *ast.SelectorExpr:
-		base, err := e.lvalueOnce(ex.X)
+		base, err := e.lvalueOnce(ex.X, what)
 		if err != nil {
 			return lvaluePath{}, err
 		}
 		if base.mapBase != "" {
-			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+			return lvaluePath{}, e.refuse(x.Pos(), "%s through a map element not yet supported", what)
 		}
 		t := base.text + "." + fieldName(ex.Sel.Name)
 		return lvaluePath{text: t, read: t}, nil
 	case *ast.StarExpr:
-		base, err := e.lvalueOnce(ex.X)
+		base, err := e.lvalueOnce(ex.X, what)
 		if err != nil {
 			return lvaluePath{}, err
 		}
 		if base.mapBase != "" {
-			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+			// *m[k]: valid Go only when the map value is a
+			// pointer — the pointee is addressable even though
+			// the map element itself is not. Bind the pointer
+			// value to a temp and dereference the temp; the
+			// index was already bound once by the IndexExpr
+			// case above. Anything else stays a refusal:
+			// go/types rejects *m[k] for non-pointer element
+			// types before emit anyway.
+			elem := e.info.TypeOf(ex.X)
+			if elem == nil {
+				return lvaluePath{}, e.refuse(x.Pos(), "%s through a map element not yet supported", what)
+			}
+			if _, isPtr := elem.Underlying().(*types.Pointer); !isPtr {
+				return lvaluePath{}, e.refuse(x.Pos(), "%s through a map element not yet supported", what)
+			}
+			// The temp needs its type annotated: SLA cannot
+			// infer the map's value type through
+			// .get().copied().unwrap_or_default(), and an
+			// unannotated pointer temp fails codegen. If the
+			// element type has no SLA rendering, refuse loudly
+			// rather than emit unbuildable code.
+			st, ok := e.slaType(elem)
+			if !ok {
+				return lvaluePath{}, e.refuse(x.Pos(), "%s through a map element not yet supported", what)
+			}
+			name := e.tmp()
+			e.line("let %s: %s = %s;", name, st, base.read)
+			t := "*" + name
+			return lvaluePath{text: t, read: t}, nil
 		}
 		t := "*" + base.text
 		return lvaluePath{text: t, read: t}, nil
@@ -650,7 +693,7 @@ func (e *emitter) incDec(st *ast.IncDecStmt) error {
 	// text, so an index target evaluated its index twice — and a map
 	// target assigned to a .get() temporary, losing the increment
 	// entirely. Bind each non-trivial index once, then increment.
-	p, err := e.lvalueOnce(st.X)
+	p, err := e.lvalueOnce(st.X, "IncDec")
 	if err != nil {
 		return err
 	}

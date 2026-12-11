@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -165,4 +169,172 @@ func main() {
 			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
 		})
 	}
+}
+
+// TestCompoundAssignFieldOrderOracle pins the item 1 fix (task 170,
+// Muse DM 47561): compound assignment on a field (a[i].B += 1) used to
+// emit the base text twice, evaluating the index twice. The target now
+// goes through lvalueOnce, so a non-trivial base is bound once. Each
+// case compares the built program's stdout with the Go oracle and checks
+// the emitted SLA contains the binding fragments in order.
+//
+// Two-field structs throughout: a field store through an element of a
+// single-field struct segfaults in the SLA runtime (SCI defect, found
+// while verifying this item; see RESULT-GOSLA-ADJACENT-170.md), so a
+// single-field T would fail the native leg for a reason unrelated to
+// the emitter.
+func TestCompoundAssignFieldOrderOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order, not a generated golden.
+	}{
+		{
+			name: "compound_field_array_index_evaluates_once",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	a := [2]T{{A: 1, B: 0}, {A: 3, B: 20}}
+	a[marker(1)].B += 1
+	fmt.Println(a[1].B)
+}
+`,
+			wantInSLA: []string{"let __t1 = marker(1);", "a[__t1].b = (a[__t1].b + 1);"},
+		},
+		{
+			name: "compound_field_slice_index_evaluates_once",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	s := []T{{A: 1, B: 0}, {A: 3, B: 20}}
+	s[marker(1)].B += 1
+	fmt.Println(s[1].B)
+}
+`,
+			wantInSLA: []string{"let __t1 = marker(1);", "s[__t1].b = (s[__t1].b + 1);"},
+		},
+		{
+			name: "compound_field_subtract_evaluates_once",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	a := [2]T{{A: 1, B: 0}, {A: 3, B: 20}}
+	a[marker(1)].B -= 1
+	fmt.Println(a[1].B)
+}
+`,
+			wantInSLA: []string{"let __t1 = marker(1);", "a[__t1].b = (a[__t1].b - 1);"},
+		},
+		{
+			name: "compound_field_multiply_evaluates_once",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	a := [2]T{{A: 1, B: 0}, {A: 3, B: 20}}
+	a[marker(1)].B *= 2
+	fmt.Println(a[1].B)
+}
+`,
+			wantInSLA: []string{"let __t1 = marker(1);", "a[__t1].b = (a[__t1].b * 2);"},
+		},
+		{
+			name: "compound_field_plain_var_needs_no_bind",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func main() {
+	t := T{A: 1, B: 20}
+	t.B += 1
+	fmt.Println(t.B)
+}
+`,
+			wantInSLA: []string{"t.b = (t.b + 1);"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
+
+// TestStarMapIncDecEmits pins the item 3 fix (task 170, Muse DM 47561):
+// *m[k]++ was a positioned refusal; the pointer value is now bound to a
+// type-annotated temp and dereferenced there. No Go oracle leg: the
+// program is valid Go but panics (nil deref on the empty map), so
+// `go run` exits nonzero. The native leg below checks build-exe
+// succeeds and the run prints the marker exactly once before trapping,
+// matching Go's stdout.
+func TestStarMapIncDecEmits(t *testing.T) {
+	source := goPrintProgram + `
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	m := make(map[int]*int)
+	*m[marker(1)]++
+	fmt.Println("done")
+}
+`
+	dir := t.TempDir()
+	path := writeSemanticInput(t, dir, "main.go", source)
+	sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+	for _, fragment := range []string{
+		"let __t1 = marker(1);",
+		"let __t2: *i64 = m.get(__t1).copied().unwrap_or_default();",
+		"*__t2 = *__t2 + 1;",
+	} {
+		if !strings.Contains(sla, fragment) {
+			t.Errorf("missing %q in emitted SLA:\n%s", fragment, sla)
+		}
+	}
+	t.Run("native", func(t *testing.T) {
+		if os.Getenv("GOSLA_NATIVE") != "1" {
+			t.Skip("set GOSLA_NATIVE=1 with matching sla, sa and native link tools on PATH")
+		}
+		checkCommand(t, dir, "sla", "check", "main.sla")
+		checkCommand(t, dir, "sla", "build", "main.sla", "--out", "main.sa")
+		checkCommand(t, dir, "sa", "check", "main.sa")
+		exe := "program"
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		checkCommand(t, dir, "sa", "build-exe", "main.sa", "--no-incremental", "-o", exe)
+		// The run traps on the nil deref (as Go does); only stdout
+		// is compared, and the exit code is ignored.
+		cmd := exec.Command(filepath.Join(dir, exe))
+		out, _ := cmd.Output()
+		if !bytes.Equal(out, []byte("1\n")) {
+			t.Errorf("native stdout = %q, want %q (marker once, then trap)", out, "1\n")
+		}
+	})
 }

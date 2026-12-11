@@ -186,6 +186,14 @@ func (e *emitter) slaType(t types.Type) (string, bool) {
 			e.useVec = true
 			return "Vec<" + et + ">", true
 		}
+	case *types.Pointer:
+		// Item 3: *T renders as *<T>. Needed to annotate the
+		// temp a *m[k] target binds: SLA cannot infer a map's
+		// value type through .get().copied().unwrap_or_default(),
+		// so an unannotated pointer temp fails codegen.
+		if et, ok := e.slaType(u.Elem()); ok {
+			return "*" + et, true
+		}
 	case *types.Map:
 		kt, kok := e.slaType(u.Key())
 		vt, vok := e.slaType(u.Elem())
