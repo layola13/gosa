@@ -658,10 +658,19 @@ func (e *emitter) lvalueOnce(x ast.Expr, what string) (lvaluePath, error) {
 			}
 			name := e.tmp()
 			e.line("let %s: %s = %s;", name, st, base.read)
-			t := "*" + name
+			// Parenthesise the deref: SLA parses `*p.b` as
+			// `*(p.b)` (DereferenceNonPointer), so a field
+			// access on the dereferenced base needs `(*p).b`
+			// (G4, task 170). Proven at runtime via Box
+			// (determination s07/s10).
+			t := "(*" + name + ")"
 			return lvaluePath{text: t, read: t}, nil
 		}
-		t := "*" + base.text
+		// Same parenthesization as the map branch above: a
+		// bare `*p` extended with `.b` (or `[i]`) would parse
+		// as `*(p.b)`. `(*p)` is also a valid assignment
+		// target (raw probe r1 builds).
+		t := "(*" + base.text + ")"
 		return lvaluePath{text: t, read: t}, nil
 	default:
 		// A computed base (call, ...): bind the value once. In every

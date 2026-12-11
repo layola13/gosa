@@ -265,9 +265,46 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 		}
 		fields := make([]string, u.NumFields())
 		vals := make([]string, u.NumFields())
+		// Fields given an explicit value in the literal never
+		// need their zero value: their slot is overwritten by
+		// the elts loop below (keyed: by field name; unkeyed:
+		// in order, elt i -> field i). Only missing fields are
+		// pre-filled — so a keyed literal that supplies its
+		// chan/*T field (e.g. Holder{C: ch}) is unaffected,
+		// while S{} still refuses on the missing field (G8).
+		given := make([]bool, u.NumFields())
+		for i, elt := range ex.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				id, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				for j := 0; j < u.NumFields(); j++ {
+					if u.Field(j).Name() == id.Name {
+						given[j] = true
+						break
+					}
+				}
+			} else {
+				given[i] = true
+			}
+		}
 		for i := 0; i < u.NumFields(); i++ {
 			fields[i] = fieldName(u.Field(i).Name())
-			zv, _ := e.zeroValue(u.Field(i).Type())
+			if given[i] {
+				continue
+			}
+			// G8 (task 170): zeroValue returns ("", false) for
+			// types with no SLA zero rendering (e.g. *T). The
+			// old code discarded ok and emitted an empty field
+			// value (`S { p:  }`), a syntax error at build
+			// time. Refuse loudly instead; once the pointer
+			// zero value lands (G6), S{} with a *T field will
+			// emit `p: ptr::null::<T>()`.
+			zv, ok := e.zeroValue(u.Field(i).Type())
+			if !ok {
+				return "", e.refuse(ex.Pos(), "struct literal field %s of unrenderable type %s", u.Field(i).Name(), u.Field(i).Type())
+			}
 			vals[i] = zv
 		}
 		// Field indices in source order: a decrease means the

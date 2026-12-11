@@ -311,7 +311,7 @@ func main() {
 	for _, fragment := range []string{
 		"let __t1 = marker(1);",
 		"let __t2: *i64 = m.get(__t1).copied().unwrap_or_default();",
-		"*__t2 = *__t2 + 1;",
+		"(*__t2) = (*__t2) + 1;",
 	} {
 		if !strings.Contains(sla, fragment) {
 			t.Errorf("missing %q in emitted SLA:\n%s", fragment, sla)
@@ -337,4 +337,126 @@ func main() {
 			t.Errorf("native stdout = %q, want %q (marker once, then trap)", out, "1\n")
 		}
 	})
+}
+
+// TestStarFieldIncDecOracle pins the G4 fix (task 170, Muse DM 48011):
+// lvalueOnce emitted a bare `*p` for a dereferenced base, so `(*p).B++`
+// became `*p.b = *p.b + 1;` — which SLA parses as `*(p.b)` and rejects
+// with DereferenceNonPointer. The deref is now parenthesised:
+// `(*p).b = (*p).b + 1;` (proven at runtime via Box in the
+// determination segment, s07/s10). The fns are decl-only (no live *T
+// source exists until G1 lands), so the native leg runs main printing
+// "done" while the fragment checks pin the emitted form; the old wrong
+// form must be absent.
+func TestStarFieldIncDecOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order.
+		notInSLA  []string // Old wrong forms that must be absent.
+	}{
+		{
+			name: "star_field_incdec_parenthesised",
+			source: goPrintProgram + `
+type T struct {
+	B int
+}
+func bump(p *T) {
+	(*p).B++
+}
+func main() {
+	fmt.Println("done")
+}
+`,
+			wantInSLA: []string{"(*p).b = (*p).b + 1;"},
+			notInSLA:  []string{"*p.b = *p.b + 1;"},
+		},
+		{
+			name: "star_field_decdec_parenthesised",
+			source: goPrintProgram + `
+type T struct {
+	B int
+}
+func bump(p *T) {
+	(*p).B--
+}
+func main() {
+	fmt.Println("done")
+}
+`,
+			wantInSLA: []string{"(*p).b = (*p).b - 1;"},
+			notInSLA:  []string{"*p.b = *p.b - 1;"},
+		},
+		{
+			name: "star_field_compound_parenthesised",
+			source: goPrintProgram + `
+type T struct {
+	B int
+}
+func bump(p *T) {
+	(*p).B += 1
+}
+func main() {
+	fmt.Println("done")
+}
+`,
+			wantInSLA: []string{"(*p).b = ((*p).b + 1);"},
+			notInSLA:  []string{"*p.b = (*p.b + 1);"},
+		},
+		{
+			name: "star_field_map_incdec_parenthesised",
+			source: goPrintProgram + `
+type T struct {
+	B int
+}
+func bump(m map[int]*T, k int) {
+	(*m[k]).B++
+}
+func main() {
+	fmt.Println("done")
+}
+`,
+			wantInSLA: []string{
+				"let __t1: *T = m.get(k).copied().unwrap_or_default();",
+				"(*__t1).b = (*__t1).b + 1;",
+			},
+			notInSLA: []string{"*__t1.b = *__t1.b + 1;"},
+		},
+		{
+			name: "star_plain_incdec_parenthesised_control",
+			source: goPrintProgram + `
+func bump(p *int) {
+	*p++
+}
+func main() {
+	fmt.Println("done")
+}
+`,
+			wantInSLA: []string{"(*p) = (*p) + 1;"},
+			notInSLA:  []string{"*p = *p + 1;"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			for _, fragment := range tc.notInSLA {
+				if strings.Contains(sla, fragment) {
+					t.Errorf("old wrong form %q still present in emitted SLA:\n%s", fragment, sla)
+				}
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
 }
