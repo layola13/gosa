@@ -370,6 +370,37 @@ func main() {
 `,
 			fingerprint: "channel range cannot reassign its operand in the loop body",
 		},
+		{
+			name: "reordered_struct_with_string_values_refuses",
+			source: goPrintProgram + `
+type T struct {
+	A string
+	B string
+}
+func markerS(n int) string { fmt.Println(n); return "x" }
+func main() {
+	t := T{B: markerS(2), A: markerS(1)}
+	fmt.Println(t.A)
+	fmt.Println(t.B)
+}
+`,
+			fingerprint: "reordered struct literals with nonconstant values currently require int or bool fields",
+		},
+		{
+			name: "reordered_struct_in_expression_refuses",
+			source: goPrintProgram + `
+type T struct {
+	A int
+	B int
+}
+func marker(n int) int { fmt.Println(n); return n }
+func use(t T) { fmt.Println(t.A) }
+func main() {
+	use(T{B: marker(2), A: marker(1)})
+}
+`,
+			fingerprint: "bind a reordered struct literal with nonconstant values before using it in an expression",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

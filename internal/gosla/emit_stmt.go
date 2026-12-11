@@ -535,16 +535,131 @@ func compoundOp(t token.Token) (string, bool) {
 	return "", false
 }
 
-func (e *emitter) incDec(st *ast.IncDecStmt) error {
-	v, err := e.expr(st.X)
-	if err != nil {
-		return err
+// isTrivialExpr reports whether x is side-effect-free text that may be
+// emitted twice: an identifier, a literal, or a parenthesised trivial
+// expression. A call, index, selector, or operator is not trivial: its
+// text may carry side effects.
+func isTrivialExpr(x ast.Expr) bool {
+	switch ast.Unparen(x).(type) {
+	case *ast.Ident, *ast.BasicLit:
+		return true
 	}
+	return false
+}
+
+// lvaluePath is the SLA text for an IncDec target whose index
+// sub-expressions have each been evaluated exactly once.
+type lvaluePath struct {
+	// Assignable text (a[i], s.f, *p). Empty for a map index.
+	text string
+	// Value text: same as text, except a map index reads through .get().
+	read string
+	// Map target: base text and bound key text for the .insert() form.
+	mapBase, mapKey string
+}
+
+// lvalueOnce renders the SLA text for an IncDec target, binding every
+// non-trivial index (and every non-trivial computed base) to a temp in
+// Go evaluation order (base first, then index), so each side effect
+// fires exactly once. Pure text (identifiers, bound temps) may repeat
+// freely. A map index is not an assignable path: it reports mapBase /
+// mapKey and the caller uses the .insert() form. A map index nested
+// inside another target (m[k][j], m[k].f, *m[k]) is a positioned
+// refusal: map elements are not addressable in Go, so no valid program
+// takes a path through one.
+func (e *emitter) lvalueOnce(x ast.Expr) (lvaluePath, error) {
+	switch ex := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		return lvaluePath{text: ex.Name, read: ex.Name}, nil
+	case *ast.BasicLit:
+		return lvaluePath{text: ex.Value, read: ex.Value}, nil
+	case *ast.IndexExpr:
+		base, err := e.lvalueOnce(ex.X)
+		if err != nil {
+			return lvaluePath{}, err
+		}
+		if base.mapBase != "" {
+			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+		}
+		iv, err := e.expr(ex.Index)
+		if err != nil {
+			return lvaluePath{}, err
+		}
+		if !isTrivialExpr(ex.Index) {
+			name := e.tmp()
+			e.line("let %s = %s;", name, iv)
+			iv = name
+		}
+		if xt := e.info.TypeOf(ex.X); xt != nil {
+			if _, isMap := xt.Underlying().(*types.Map); isMap {
+				return lvaluePath{
+					read:    fmt.Sprintf("%s.get(%s).copied().unwrap_or_default()", base.text, iv),
+					mapBase: base.text, mapKey: iv,
+				}, nil
+			}
+		}
+		t := fmt.Sprintf("%s[%s]", base.text, iv)
+		return lvaluePath{text: t, read: t}, nil
+	case *ast.SelectorExpr:
+		base, err := e.lvalueOnce(ex.X)
+		if err != nil {
+			return lvaluePath{}, err
+		}
+		if base.mapBase != "" {
+			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+		}
+		t := base.text + "." + fieldName(ex.Sel.Name)
+		return lvaluePath{text: t, read: t}, nil
+	case *ast.StarExpr:
+		base, err := e.lvalueOnce(ex.X)
+		if err != nil {
+			return lvaluePath{}, err
+		}
+		if base.mapBase != "" {
+			return lvaluePath{}, e.refuse(x.Pos(), "IncDec through a map element not yet supported")
+		}
+		t := "*" + base.text
+		return lvaluePath{text: t, read: t}, nil
+	default:
+		// A computed base (call, ...): bind the value once. In every
+		// valid IncDec target this is a reference-like value (slice,
+		// map, pointer); an array-valued base is not addressable in
+		// Go and is rejected by go/types before emit.
+		v, err := e.expr(x)
+		if err != nil {
+			return lvaluePath{}, err
+		}
+		name := e.tmp()
+		e.line("let %s = %s;", name, v)
+		return lvaluePath{text: name, read: name}, nil
+	}
+}
+
+func (e *emitter) incDec(st *ast.IncDecStmt) error {
 	op := "+"
 	if st.Tok == token.DEC {
 		op = "-"
 	}
-	e.line("%s = %s %s 1;", v, v, op)
+	// Plain variable: the name is pure text; no sub-expression to
+	// duplicate.
+	if id, ok := ast.Unparen(st.X).(*ast.Ident); ok {
+		e.line("%s = %s %s 1;", id.Name, id.Name, op)
+		return nil
+	}
+	// F1: the old code emitted `v = v + 1` with v the full target
+	// text, so an index target evaluated its index twice — and a map
+	// target assigned to a .get() temporary, losing the increment
+	// entirely. Bind each non-trivial index once, then increment.
+	p, err := e.lvalueOnce(st.X)
+	if err != nil {
+		return err
+	}
+	if p.mapBase != "" {
+		e.useMap = true
+		e.line("%s.insert(%s, %s %s 1);", p.mapBase, p.mapKey, p.read, op)
+		return nil
+	}
+	e.line("%s = %s %s 1;", p.text, p.read, op)
 	return nil
 }
 

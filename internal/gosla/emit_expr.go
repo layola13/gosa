@@ -141,7 +141,7 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		}
 		return xv + "." + fieldName(ex.Sel.Name), nil
 	case *ast.CompositeLit:
-		return e.compositeLit(ex)
+		return e.compositeLit(ex, false)
 	case *ast.CallExpr:
 		return e.call(ex)
 	default:
@@ -252,7 +252,7 @@ func (e *emitter) sliceExpr(ex *ast.SliceExpr) (string, error) {
 	return fmt.Sprintf("str_slice(%s, %s, %s)", s, lv, hv), nil
 }
 
-func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
+func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, error) {
 	t := e.info.TypeOf(ex)
 	if t == nil {
 		return "", e.refuse(ex.Pos(), "composite literal of unknown type")
@@ -270,6 +270,62 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
 			zv, _ := e.zeroValue(u.Field(i).Type())
 			vals[i] = zv
 		}
+		// Field indices in source order: a decrease means the
+		// emitted literal (field order) would evaluate values in a
+		// different order than Go (source order). (F2: T{B:
+		// marker(2), A: marker(1)} emitted `T { a: marker(1), b:
+		// marker(2) }`, so marker(1) ran first.)
+		fieldIdx := make([]int, len(ex.Elts))
+		reordered, nonconstant := false, false
+		for i, elt := range ex.Elts {
+			var val ast.Expr
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				val = kv.Value
+				key := kv.Key.(*ast.Ident).Name
+				for j := 0; j < u.NumFields(); j++ {
+					if u.Field(j).Name() == key {
+						fieldIdx[i] = j
+						break
+					}
+				}
+			} else {
+				val = elt
+				fieldIdx[i] = i
+			}
+			if e.info.Types[val].Value == nil {
+				nonconstant = true
+			}
+			if i > 0 && fieldIdx[i] < fieldIdx[i-1] {
+				reordered = true
+			}
+		}
+		bind := reordered && nonconstant
+		if bind {
+			if !canBind {
+				return "", e.refuse(ex.Pos(), "bind a reordered struct literal with nonconstant values before using it in an expression")
+			}
+			// Do not introduce intermediate moves of aggregate owners
+			// or guess how to represent other types in synthetic
+			// bindings (same boundary as the reordered array bind).
+			for _, elt := range ex.Elts {
+				var val ast.Expr
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					val = kv.Value
+				} else {
+					val = elt
+				}
+				if e.info.Types[val].Value == nil {
+					tv := e.info.TypeOf(val)
+					if tv == nil {
+						return "", e.refuse(ex.Pos(), "reordered struct literal field of unknown type")
+					}
+					b, ok := tv.Underlying().(*types.Basic)
+					if !ok || (b.Kind() != types.Int && b.Kind() != types.Bool) {
+						return "", e.refuse(ex.Pos(), "reordered struct literals with nonconstant values currently require int or bool fields")
+					}
+				}
+			}
+		}
 		for i, elt := range ex.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
 				key := kv.Key.(*ast.Ident).Name
@@ -286,6 +342,13 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
 						if err != nil {
 							return "", err
 						}
+						if bind && e.info.Types[kv.Value].Value == nil {
+							// Evaluate in source order; assemble
+							// in field order from the bound temps.
+							name := e.tmp()
+							e.line("let %s = %s;", name, v)
+							v = name
+						}
 						vals[j] = v
 					}
 				}
@@ -300,6 +363,11 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit) (string, error) {
 				}
 				if err != nil {
 					return "", err
+				}
+				if bind && e.info.Types[elt].Value == nil {
+					name := e.tmp()
+					e.line("let %s = %s;", name, v)
+					v = name
 				}
 				vals[i] = v
 			}

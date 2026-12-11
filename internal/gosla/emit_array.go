@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-// assignmentExpr permits a prelude only for a directly bound array literal.
+// assignmentExpr permits a prelude only for a directly bound array or
+// struct literal.
 // Emitting one from expr could move evaluation before earlier operands or
 // outside a short-circuit branch.
 func (e *emitter) assignmentExpr(x ast.Expr) (string, error) {
@@ -15,6 +16,14 @@ func (e *emitter) assignmentExpr(x ast.Expr) (string, error) {
 		if typ := e.info.TypeOf(lit); typ != nil {
 			if array, ok := typ.Underlying().(*types.Array); ok {
 				return e.arrayLiteral(lit, array, true)
+			}
+			// A struct literal as the whole RHS is in binding
+			// position: a reordered literal may bind its field
+			// values to temps (F2). Anywhere else the literal
+			// goes through e.expr with canBind=false and a
+			// reordered nonconstant literal is a loud refusal.
+			if _, ok := typ.Underlying().(*types.Struct); ok {
+				return e.compositeLit(lit, true)
 			}
 		}
 	}
