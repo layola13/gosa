@@ -46,6 +46,36 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		return ex.Name, nil
 	case *ast.ParenExpr:
 		return e.expr(ex.X)
+	case *ast.StarExpr:
+		// G3 (task 170, Muse DM 48554): deref read in expression
+		// position. SLA-side facts (raw probes s-g3*, pinned sa
+		// dd853f20): scalar deref is clean (s11/c2 i64, s-g3a
+		// bool); deref of a map get works (s-g3g); nested *(*pp)
+		// and *Str decl-only forms build (s-g3h/s-g3i). Aggregate
+		// deref is unsound: struct deref returns the value but
+		// double-frees at drop (s-g3b/s-g3c vs plain-copy control
+		// s-g3c1), Vec deref panics (s-g3d, code 32), array deref
+		// segfaults (s-g3j, rc=139), map deref hits
+		// BorrowUseAfterInvalidation (s-g3k2). Aggregates stay a
+		// loud refusal; field access through a pointer is NOT
+		// refused here - the SelectorExpr case below intercepts
+		// StarExpr bases and renders (*p).b (r45/r49, s-g3m2).
+		et := e.info.TypeOf(x)
+		if et == nil {
+			return "", e.refuse(x.Pos(), "deref of unknown type")
+		}
+		switch et.Underlying().(type) {
+		case *types.Struct, *types.Array, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+			return "", e.refuse(x.Pos(), "deref of %s value not yet supported", et)
+		}
+		v, err := e.expr(ex.X)
+		if err != nil {
+			return "", err
+		}
+		// Parenthesised: (*p) is the established deref form (G4)
+		// and keeps (*p).b correct when this is a SelectorExpr
+		// base.
+		return fmt.Sprintf("(*%s)", v), nil
 	case *ast.UnaryExpr:
 		// G1 (task 170, Muse DM 48204): &x lowers to SLA native
 		// address-of; see addrOf. It is intercepted before the
@@ -142,6 +172,17 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	case *ast.SliceExpr:
 		return e.sliceExpr(ex)
 	case *ast.SelectorExpr:
+		// G3: a StarExpr base is field access through a pointer,
+		// not a whole-value deref: (*p).b is proven (r45/r49,
+		// s-g3m2), so it renders directly and bypasses the
+		// aggregate gate in the StarExpr case above.
+		if star, ok := ast.Unparen(ex.X).(*ast.StarExpr); ok {
+			bv, err := e.expr(star.X)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("(*%s).%s", bv, fieldName(ex.Sel.Name)), nil
+		}
 		xv, err := e.expr(ex.X)
 		if err != nil {
 			return "", err

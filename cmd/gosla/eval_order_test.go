@@ -801,3 +801,127 @@ func main() {
 		})
 	}
 }
+
+// TestDerefReadOracle pins the G3 fix (task 170, Muse DM 48554): `*p`
+// in expression position renders `(*p)`. Scalar deref is clean
+// (raw probes s11/c2 i64, s-g3a bool); deref of a map get works
+// (s-g3g); field access through a pointer renders (*p).b (r45/r49,
+// s-g3m2). Each case compares the built program's stdout with the Go
+// oracle and checks the emitted SLA contains the deref fragments in
+// order.
+func TestDerefReadOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order.
+	}{
+		{
+			name: "deref_scalar_return",
+			source: goPrintProgram + `
+func get(p *int) int { return *p }
+func main() {
+	x := 20
+	fmt.Println(get(&x))
+}
+`,
+			wantInSLA: []string{
+				"fn get(p: *i64) -> i64 {",
+				"return (*p);",
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"get((__t1 as *i64))",
+			},
+		},
+		{
+			name: "deref_scalar_bind",
+			source: goPrintProgram + `
+func main() {
+	x := 20
+	p := &x
+	y := *p
+	fmt.Println(y)
+}
+`,
+			wantInSLA: []string{
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"let p = (__t1 as *i64);",
+				"let y = (*p);",
+			},
+		},
+		{
+			name: "deref_scalar_call_arg",
+			source: goPrintProgram + `
+func show(v int) { fmt.Println(v) }
+func main() {
+	x := 20
+	p := &x
+	show(*p)
+}
+`,
+			wantInSLA: []string{
+				"fn show(v: i64) -> void {",
+				"show((*p));",
+			},
+		},
+		{
+			name: "deref_scalar_binary",
+			source: goPrintProgram + `
+func main() {
+	x := 20
+	p := &x
+	y := *p + 1
+	fmt.Println(y)
+}
+`,
+			wantInSLA: []string{
+				"let y = ((*p) + 1);",
+			},
+		},
+		{
+			name: "deref_map_value",
+			source: goPrintProgram + `
+func main() {
+	m := make(map[int]*int)
+	x := 20
+	m[1] = &x
+	fmt.Println(*m[1])
+}
+`,
+			wantInSLA: []string{
+				"(*m.get(1).copied().unwrap_or_default())",
+			},
+		},
+		{
+			name: "deref_field_through_pointer",
+			source: goPrintProgram + `
+type T struct{ B int }
+func get(p *T) int { return (*p).B }
+func main() {
+	t := T{B: 20}
+	fmt.Println(get(&t))
+}
+`,
+			wantInSLA: []string{
+				"return (*p).b;",
+				"get(&t)",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}

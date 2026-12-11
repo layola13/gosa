@@ -809,3 +809,90 @@ func main() {
 		})
 	}
 }
+
+// TestDerefRefusals pins the G3 aggregate gate (task 170, Muse DM
+// 48554): deref of an aggregate value stays a loud refusal. SLA-side
+// evidence (raw probes s-g3*, pinned sa dd853f20): struct deref
+// returns the value but double-frees at drop (s-g3b/s-g3c vs
+// plain-copy control s-g3c1), Vec deref panics (s-g3d, code 32),
+// array deref segfaults (s-g3j, rc=139), map deref hits
+// BorrowUseAfterInvalidation (s-g3k2).
+func TestDerefRefusals(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		fingerprint string
+	}{
+		{
+			name: "deref_struct_value_refuses",
+			source: goPrintProgram + `
+type T struct{ B int }
+func get(p *T) T {
+	return *p
+}
+func main() {
+	_ = get
+	fmt.Println("done")
+}
+`,
+			fingerprint: "deref of main.T value not yet supported",
+		},
+		{
+			name: "deref_slice_value_refuses",
+			source: goPrintProgram + `
+func get(p *[]int) []int {
+	return *p
+}
+func main() {
+	_ = get
+	fmt.Println("done")
+}
+`,
+			fingerprint: "deref of []int value not yet supported",
+		},
+		{
+			name: "deref_map_value_refuses",
+			source: goPrintProgram + `
+func get(p *map[int]int) map[int]int {
+	return *p
+}
+func main() {
+	_ = get
+	fmt.Println("done")
+}
+`,
+			fingerprint: "deref of map[int]int value not yet supported",
+		},
+		{
+			name: "deref_array_value_refuses",
+			source: goPrintProgram + `
+func get(p *[3]int) [3]int {
+	return *p
+}
+func main() {
+	_ = get
+	fmt.Println("done")
+}
+`,
+			fingerprint: "deref of [3]int value not yet supported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			_, err := gosla.Transpile(path)
+			var refuse *gosla.Refusal
+			if !errors.As(err, &refuse) || !refuse.Pos.IsValid() || !strings.Contains(refuse.Msg, tc.fingerprint) {
+				t.Errorf("wanted a positioned refusal containing %q; got %v", tc.fingerprint, err)
+			}
+			target := filepath.Join(dir, "main.sla")
+			if rc := runMain([]string{"emit", path, "-o", target}); rc != 1 {
+				t.Errorf("gosla emit exit = %d; want 1", rc)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("failed translation left an output at %s: stat error %v", target, err)
+			}
+		})
+	}
+}
