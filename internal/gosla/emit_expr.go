@@ -493,6 +493,26 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 		return fmt.Sprintf("(%s as i64)", v), nil
 	case "append", "make", "delete":
 		return "", e.refuse(c.Pos(), "%s is only supported in statement position", id.Name)
+	case "new":
+		// G2 (task 170, Muse 48081): new(T) has no SLA lowering — SLA
+		// has no `new` builtin, so emitting it verbatim as
+		// `new(<type>)` fails at build time with UndefinedVariable.
+		// Refuse loudly instead (Muse DM 48011: new() is a loud
+		// refusal, never a verbatim mistranslation). Only the
+		// predeclared builtin resolves to *types.Builtin: a
+		// user-defined function named `new` resolves to *types.Func
+		// and falls through to the generic call path below, so
+		// shadowing keeps working.
+		if _, isBuiltin := e.info.Uses[id].(*types.Builtin); isBuiltin {
+			if len(c.Args) != 1 {
+				return "", e.refuse(c.Pos(), "new needs 1 arg")
+			}
+			at := e.info.TypeOf(c.Args[0])
+			if at == nil {
+				return "", e.refuse(c.Pos(), "new() is not yet supported")
+			}
+			return "", e.refuse(c.Pos(), "new(%s) is not yet supported", at)
+		}
 	case "string":
 		// I3d (Muse 28027): string(x) conversions convert via the SLA
 		// layer (I3c str.sla): []byte -> str_from_bytes_v, rune / <=32-bit

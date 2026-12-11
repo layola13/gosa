@@ -549,3 +549,154 @@ func main() {
 		})
 	}
 }
+
+// TestNewBuiltinRefuses pins the G2 fix (task 170, Muse 48081): the
+// gosla emitter had no `new` case in call(), so new(T) fell through to
+// the generic call path and was emitted verbatim as `new(<type>)` —
+// which SLA rejects at build time with UndefinedVariable (SLA has no
+// `new` builtin). The predeclared builtin is now a positioned refusal
+// instead (Muse DM 48011: new() is a loud refusal, never a verbatim
+// mistranslation). Every position that reaches call() is covered:
+// assignment RHS, call argument, return, named struct type, and
+// composite-literal field. (A bare `new(int);` statement never reaches
+// the emitter: go/types rejects it as an unused value.)
+func TestNewBuiltinRefuses(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		fingerprint string
+	}{
+		{
+			name: "assign_rhs_new_int_refuses",
+			source: goPrintProgram + `
+func main() {
+	p := new(int)
+	_ = p
+	fmt.Println("done")
+}
+`,
+			fingerprint: "new(int) is not yet supported",
+		},
+		{
+			name: "call_arg_new_int_refuses",
+			source: goPrintProgram + `
+func use(p *int) {
+	fmt.Println("done")
+}
+func main() {
+	use(new(int))
+}
+`,
+			fingerprint: "new(int) is not yet supported",
+		},
+		{
+			name: "return_new_int_refuses",
+			source: goPrintProgram + `
+func mk() *int {
+	return new(int)
+}
+func main() {
+	_ = mk
+	fmt.Println("done")
+}
+`,
+			fingerprint: "new(int) is not yet supported",
+		},
+		{
+			name: "new_named_struct_type_refuses",
+			source: goPrintProgram + `
+type T struct{ B int }
+func main() {
+	p := new(T)
+	p.B = 20
+	fmt.Println(p.B)
+}
+`,
+			fingerprint: "new(main.T) is not yet supported",
+		},
+		{
+			name: "composite_literal_field_new_refuses",
+			source: goPrintProgram + `
+type S struct {
+	P *int
+	A int
+}
+func main() {
+	s := S{P: new(int), A: 1}
+	_ = s
+	fmt.Println("done")
+}
+`,
+			fingerprint: "new(int) is not yet supported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			_, err := gosla.Transpile(path)
+			var refuse *gosla.Refusal
+			if !errors.As(err, &refuse) || !refuse.Pos.IsValid() || !strings.Contains(refuse.Msg, tc.fingerprint) {
+				t.Errorf("wanted a positioned refusal containing %q; got %v", tc.fingerprint, err)
+			}
+			target := filepath.Join(dir, "main.sla")
+			if rc := runMain([]string{"emit", path, "-o", target}); rc != 1 {
+				t.Errorf("gosla emit exit = %d; want 1", rc)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("failed translation left an output at %s: stat error %v", target, err)
+			}
+		})
+	}
+}
+
+// TestUserDefinedNewStillEmits pins the G2 shadowing boundary (task
+// 170, Muse 48081): only the predeclared builtin `new` (resolving to
+// *types.Builtin) is refused. A user-defined function named `new`
+// resolves to *types.Func and still goes through the generic call path,
+// emitting a normal `fn new` definition and call.
+func TestUserDefinedNewStillEmits(t *testing.T) {
+	source := goPrintProgram + `
+func new(x int) int {
+	return x + 1
+}
+func main() {
+	fmt.Println(new(41))
+}
+`
+	dir := t.TempDir()
+	path := writeSemanticInput(t, dir, "main.go", source)
+	sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+	for _, fragment := range []string{
+		"fn new(x: i64) -> i64 {",
+		"new(41)",
+	} {
+		if !strings.Contains(sla, fragment) {
+			t.Errorf("missing %q in emitted SLA:\n%s", fragment, sla)
+		}
+	}
+	if strings.Contains(sla, "not yet supported") {
+		t.Errorf("user-defined new() must not be refused; emitted SLA:\n%s", sla)
+	}
+	t.Run("native", func(t *testing.T) {
+		if os.Getenv("GOSLA_NATIVE") != "1" {
+			t.Skip("set GOSLA_NATIVE=1 with matching sla, sa and native link tools on PATH")
+		}
+		checkCommand(t, dir, "sla", "check", "main.sla")
+		checkCommand(t, dir, "sla", "build", "main.sla", "--out", "main.sa")
+		checkCommand(t, dir, "sa", "check", "main.sa")
+		exe := "program"
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		checkCommand(t, dir, "sa", "build-exe", "main.sa", "--no-incremental", "-o", exe)
+		cmd := exec.Command(filepath.Join(dir, exe))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("native run failed: %v", err)
+		}
+		if !bytes.Equal(out, []byte("42\n")) {
+			t.Errorf("native stdout = %q, want %q", out, "42\n")
+		}
+	})
+}
