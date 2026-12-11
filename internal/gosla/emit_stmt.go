@@ -266,6 +266,19 @@ func (e *emitter) zeroValue(t types.Type) (string, bool) {
 			out += ez
 		}
 		return out + "]", true
+	case *types.Pointer:
+		// G6 (task 170, Muse DM 48204): a *T zero value is the null
+		// pointer. ptr::null::<T>() is the SLA null (determination
+		// s04d; raw probe r7). This also narrows the G8 missing-field
+		// refusal: S{} with a *T field now emits p: ptr::null::<T>()
+		// instead of refusing. A type with no SLA rendering still
+		// refuses (ok=false).
+		et, ok := e.slaType(u.Elem())
+		if !ok {
+			return "", false
+		}
+		e.usePtr = true
+		return fmt.Sprintf("ptr::null::<%s>()", et), true
 	}
 	return "", false
 }

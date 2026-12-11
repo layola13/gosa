@@ -47,6 +47,13 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	case *ast.ParenExpr:
 		return e.expr(ex.X)
 	case *ast.UnaryExpr:
+		// G1 (task 170, Muse DM 48204): &x lowers to SLA native
+		// address-of; see addrOf. It is intercepted before the
+		// operand is rendered: a StarExpr operand would refuse in
+		// e.expr (G3), and the place needs placeText, not e.expr.
+		if ex.Op == token.AND {
+			return e.addrOf(ex)
+		}
 		v, err := e.expr(ex.X)
 		if err != nil {
 			return "", err
@@ -146,6 +153,199 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		return e.call(ex)
 	default:
 		return "", e.refuse(x.Pos(), "unsupported expression %T", x)
+	}
+}
+
+// addrOf lowers Go &place to SLA native address-of (G1, task 170,
+// Muse DM 48204: SLA native, NOT Box — Muse DM 48011).
+//
+// SLA-side facts (raw probes r1-r50, pinned sa dd853f20):
+//   - A bare borrow coerces to *T only as a plain-function call
+//     argument (r8/r24). Let, assignment, return, map insert and
+//     struct-literal fields all reject it (r1/r5/r6/r9/r10/r11/r18/
+//     r19/r20), so &x cannot be emitted bare outside call args.
+//   - The address-of round-trip materialises a genuine *T: bind the
+//     address to a temp, then cast the temp. PTR_ADDR(&place) returns
+//     the address as u64; `u64 as *T` is a faithful bitcast (r47/r48).
+//     The cast must NOT be applied inline to the macro call —
+//     `PTR_ADDR(&x) as *T` fails at codegen (r30-r35, r40) — so the
+//     address is bound to a temp first and the cast applies to the
+//     temp identifier (r27).
+//   - The round-trip is correct only for scalars. SLA aggregates are
+//     stored by reference with a home slot: PTR_ADDR(&t) returns the
+//     struct STORAGE address, but a *T must hold the HOME address
+//     (r41-r49: the round-trip pointer segfaults on field access,
+//     while a genuine *T from a call argument works). Aggregate
+//     addresses are therefore refused here; call() renders the bare
+//     borrow for aggregate call arguments, the one position where the
+//     bare form is accepted.
+func (e *emitter) addrOf(ex *ast.UnaryExpr) (string, error) {
+	operand := ast.Unparen(ex.X)
+	// &*p is p (Go identity): the address of the pointee is the
+	// pointer itself. Render the pointer expression directly.
+	if star, ok := operand.(*ast.StarExpr); ok {
+		return e.expr(star.X)
+	}
+	// Only places can be addressed. &T{...} has no stable storage:
+	// the temporary dies and the pointer dangles (raw probe r21
+	// segfaults at runtime). Refuse loudly.
+	switch operand.(type) {
+	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
+	case *ast.CompositeLit:
+		return "", e.refuse(ex.Pos(), "address of a composite literal value not yet supported")
+	default:
+		return "", e.refuse(ex.Pos(), "address of %T not yet supported", operand)
+	}
+	t := e.info.TypeOf(ex)
+	if t == nil {
+		return "", e.refuse(ex.Pos(), "address of unknown type")
+	}
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return "", e.refuse(ex.Pos(), "address of non-pointer type %s", t)
+	}
+	// &p where p is itself a pointer would be **T: out of scope.
+	if _, isPtr := ptr.Elem().Underlying().(*types.Pointer); isPtr {
+		return "", e.refuse(ex.Pos(), "address of a pointer value (**T) not yet supported")
+	}
+	if e.isString(ptr.Elem()) {
+		return "", e.refuse(ex.Pos(), "address of a string value not yet supported")
+	}
+	// Aggregate operand: the round-trip gives the wrong address (see
+	// above). Only a call argument to a *T parameter accepts the bare
+	// borrow; call() intercepts that position. Every other position
+	// is a positioned refusal here.
+	switch ptr.Elem().Underlying().(type) {
+	case *types.Struct, *types.Array, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+		return "", e.refuse(ex.Pos(), "address of %s value only supported as a call argument to a *T parameter", ptr.Elem())
+	}
+	// Scalar operand: address-of round-trip. The temp is emitted
+	// here, before the enclosing statement, which is order-safe only
+	// for a side-effect-free place: a place with calls or
+	// non-constant indices would evaluate in the wrong order (F1/F2
+	// evaluation-order rule), so it is a loud refusal instead.
+	// The temp MUST be annotated `: u64`: an unannotated
+	// `let __t = PTR_ADDR(&x)` does not infer u64, and the following
+	// `as *T` cast then fails at codegen (raw probes r51-r54 vs r27).
+	if !e.purePlace(operand) {
+		return "", e.refuse(ex.Pos(), "address of a place with side effects not yet supported")
+	}
+	place, err := e.placeText(operand)
+	if err != nil {
+		return "", err
+	}
+	ptrTy, ok := e.slaType(t)
+	if !ok {
+		return "", e.refuse(ex.Pos(), "address of %s: pointer type not yet supported", t)
+	}
+	e.usePtr = true
+	tmp := e.tmp()
+	e.line("let %s: u64 = PTR_ADDR(&%s);", tmp, place)
+	return fmt.Sprintf("(%s as %s)", tmp, ptrTy), nil
+}
+
+// aggregateAddrPlace reports whether x is the operand of an & whose
+// value is an aggregate (struct/array/slice/map/chan), and if so
+// returns its place text for the bare-borrow call-argument form.
+// Anything else returns ("", false) and the caller falls through to
+// e.expr. A StarExpr operand (&*p) is not an aggregate address: it
+// simplifies to the pointer itself in addrOf.
+func (e *emitter) aggregateAddrPlace(x ast.Expr) (string, bool) {
+	operand := ast.Unparen(x)
+	if _, isStar := operand.(*ast.StarExpr); isStar {
+		return "", false
+	}
+	t := e.info.TypeOf(operand)
+	if t == nil {
+		return "", false
+	}
+	switch t.Underlying().(type) {
+	case *types.Struct, *types.Array, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+	default:
+		return "", false
+	}
+	place, err := e.placeText(operand)
+	if err != nil {
+		return "", false
+	}
+	return place, true
+}
+
+// placeText renders a Go place (addressable expression) as SLA text.
+// Unlike e.expr it does not refuse StarExpr: &(*p).B needs the
+// pointee text, and a field/index chain through a pointer needs the
+// (*p).b form (G4 parenthesization). A bare field read p.b on a *T is
+// valid SLA (raw probe r50), so no parenthesization is added for
+// SelectorExpr bases other than StarExpr.
+func (e *emitter) placeText(x ast.Expr) (string, error) {
+	switch ex := x.(type) {
+	case *ast.Ident:
+		return ex.Name, nil
+	case *ast.ParenExpr:
+		return e.placeText(ex.X)
+	case *ast.SelectorExpr:
+		xv, err := e.placeText(ex.X)
+		if err != nil {
+			return "", err
+		}
+		return xv + "." + fieldName(ex.Sel.Name), nil
+	case *ast.IndexExpr:
+		xv, err := e.placeText(ex.X)
+		if err != nil {
+			return "", err
+		}
+		iv, err := e.expr(ex.Index)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s[%s]", xv, iv), nil
+	case *ast.StarExpr:
+		xv, err := e.placeText(ex.X)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(*%s)", xv), nil
+	default:
+		return "", e.refuse(x.Pos(), "not an addressable place: %T", x)
+	}
+}
+
+// purePlace reports whether a place evaluates without side effects, so
+// emitting its address computation early (the addrOf temp) cannot
+// reorder observable effects. Identifiers, field selections and
+// constant/identifier indices are pure; calls and computed indices are
+// not.
+func (e *emitter) purePlace(x ast.Expr) bool {
+	switch ex := x.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.ParenExpr:
+		return e.purePlace(ex.X)
+	case *ast.SelectorExpr:
+		return e.purePlace(ex.X)
+	case *ast.IndexExpr:
+		return e.purePlace(ex.X) && e.pureExpr(ex.Index)
+	case *ast.StarExpr:
+		return e.purePlace(ex.X)
+	default:
+		return false
+	}
+}
+
+// pureExpr reports whether an index expression is side-effect-free:
+// literals, identifiers, and field/index chains thereof.
+func (e *emitter) pureExpr(x ast.Expr) bool {
+	switch ex := x.(type) {
+	case *ast.BasicLit, *ast.Ident:
+		return true
+	case *ast.ParenExpr:
+		return e.pureExpr(ex.X)
+	case *ast.SelectorExpr:
+		return e.purePlace(ex.X)
+	case *ast.IndexExpr:
+		return e.purePlace(ex.X) && e.pureExpr(ex.Index)
+	default:
+		return false
 	}
 }
 
@@ -295,12 +495,12 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 				continue
 			}
 			// G8 (task 170): zeroValue returns ("", false) for
-			// types with no SLA zero rendering (e.g. *T). The
+			// types with no SLA zero rendering (e.g. chan). The
 			// old code discarded ok and emitted an empty field
 			// value (`S { p:  }`), a syntax error at build
-			// time. Refuse loudly instead; once the pointer
-			// zero value lands (G6), S{} with a *T field will
-			// emit `p: ptr::null::<T>()`.
+			// time. Refuse loudly instead. G6 landed the pointer
+			// zero value, so a missing *T field now pre-fills
+			// `p: ptr::null::<T>()` via zeroValue above.
 			zv, ok := e.zeroValue(u.Field(i).Type())
 			if !ok {
 				return "", e.refuse(ex.Pos(), "struct literal field %s of unrenderable type %s", u.Field(i).Name(), u.Field(i).Type())
@@ -538,10 +738,13 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 	// *types.Func, and are left alone — string(x) is I3's target.
 	// Variadic callees are not converted (no variadic Str support).
 	var strParams []bool
+	var ptrParams []bool
 	if fn, ok := e.info.Uses[id].(*types.Func); ok {
 		if sig, ok := fn.Type().(*types.Signature); ok && !sig.Variadic() {
 			for i := 0; i < sig.Params().Len(); i++ {
 				strParams = append(strParams, e.isString(sig.Params().At(i).Type()))
+				_, isPtr := sig.Params().At(i).Type().Underlying().(*types.Pointer)
+				ptrParams = append(ptrParams, isPtr)
 			}
 		}
 	}
@@ -551,6 +754,22 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 		var err error
 		if i < len(strParams) && strParams[i] {
 			v, err = e.strExpr(a)
+		} else if i < len(ptrParams) && ptrParams[i] {
+			// G1 aggregate call argument: a bare borrow is accepted
+			// as a call argument to a *T parameter (raw probes
+			// r8/r24), while addrOf refuses aggregate operands
+			// (the round-trip gives the wrong address for
+			// aggregates, r41-r49). Render &<place> bare here; the
+			// place evaluates inline in the call, in source order.
+			// Scalar operands fall through to e.expr (round-trip).
+			if u, ok := a.(*ast.UnaryExpr); ok && u.Op == token.AND {
+				if place, isAgg := e.aggregateAddrPlace(u.X); isAgg {
+					v = "&" + place
+					args = append(args, v)
+					continue
+				}
+			}
+			v, err = e.expr(a)
 		} else {
 			v, err = e.expr(a)
 		}

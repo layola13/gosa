@@ -487,24 +487,27 @@ func main() {
 	}
 }
 
-// TestStructPtrFieldLiteralRefuses pins the G8 fix (task 170, Muse DM
-// 48011): compositeLit pre-filled every struct field with its zero
-// value while discarding zeroValue's ok flag, so `S{}` with a *T field
-// emitted `S { p:  }` — an empty value that fails at build time with a
-// syntax error. A field whose type has no SLA zero rendering is now a
-// positioned refusal instead. Once the pointer zero value lands (G6),
-// S{} with a *T field will emit `p: ptr::null::<T>()`.
-func TestStructPtrFieldLiteralRefuses(t *testing.T) {
+// TestStructChanFieldLiteralRefuses pins the G8 fix (task 170, Muse DM
+// 48011) as narrowed by G6 (task 170, Muse DM 48204): compositeLit
+// pre-filled every struct field with its zero value while discarding
+// zeroValue's ok flag, so `S{}` with a *T field emitted `S { p:  }` —
+// an empty value that fails at build time with a syntax error. A field
+// whose type has no SLA zero rendering is now a positioned refusal
+// instead. G6 landed the pointer zero value, so a missing *T field
+// now emits `p: ptr::null::<T>()` (see TestPointerZeroValueOracle);
+// only fields with genuinely no zero rendering — e.g. chan — still
+// refuse here.
+func TestStructChanFieldLiteralRefuses(t *testing.T) {
 	cases := []struct {
 		name        string
 		source      string
 		fingerprint string
 	}{
 		{
-			name: "struct_literal_ptr_field_empty_refuses",
+			name: "struct_literal_chan_field_empty_refuses",
 			source: goPrintProgram + `
 type S struct {
-	P *int
+	C chan int
 }
 func main() {
 	s := S{}
@@ -515,11 +518,11 @@ func main() {
 			fingerprint: "of unrenderable type",
 		},
 		{
-			name: "struct_literal_keyed_omitting_ptr_field_refuses",
+			name: "struct_literal_keyed_omitting_chan_field_refuses",
 			source: goPrintProgram + `
 type S struct {
 	A int
-	P *int
+	C chan int
 }
 func main() {
 	s := S{A: 1}
@@ -699,4 +702,110 @@ func main() {
 			t.Errorf("native stdout = %q, want %q", out, "42\n")
 		}
 	})
+}
+
+// TestAddrOfRefusals pins the G1 refusal boundaries (task 170, Muse DM
+// 48204): SLA native address-of has no lowering for these shapes, so
+// the emitter refuses loudly instead of emitting broken code. The
+// boundaries come from raw probes r1-r50 (pinned sa dd853f20):
+//   - &T{...} has no stable storage: the temporary dies and the
+//     pointer dangles (r21 segfaults at runtime).
+//   - An aggregate address (struct/array/slice/map/chan) cannot be
+//     materialised: PTR_ADDR returns the storage address, but a *T
+//     must hold the aggregate HOME address (r41-r49); only a call
+//     argument to a *T parameter accepts the bare borrow (r8/r24).
+//   - &p where p is *T would be **T: out of scope.
+//   - A place with side effects cannot be bound to the round-trip
+//     temp without reordering observable effects (F1/F2 rule).
+func TestAddrOfRefusals(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		fingerprint string
+	}{
+		{
+			name: "addr_of_composite_literal_refuses",
+			source: goPrintProgram + `
+type T struct{ B int }
+func main() {
+	p := &T{B: 20}
+	_ = p
+	fmt.Println("done")
+}
+`,
+			fingerprint: "address of a composite literal value not yet supported",
+		},
+		{
+			name: "addr_of_struct_bind_refuses",
+			source: goPrintProgram + `
+type T struct{ B int }
+func main() {
+	t := T{B: 20}
+	p := &t
+	_ = p
+	fmt.Println("done")
+}
+`,
+			fingerprint: "only supported as a call argument",
+		},
+		{
+			name: "addr_of_struct_return_refuses",
+			source: goPrintProgram + `
+type T struct{ B int }
+func f() *T {
+	t := T{B: 20}
+	return &t
+}
+func main() {
+	_ = f
+	fmt.Println("done")
+}
+`,
+			fingerprint: "only supported as a call argument",
+		},
+		{
+			name: "addr_of_pointer_refuses",
+			source: goPrintProgram + `
+func main() {
+	x := 20
+	p := &x
+	q := &p
+	_ = q
+	fmt.Println("done")
+}
+`,
+			fingerprint: "(**T) not yet supported",
+		},
+		{
+			name: "addr_of_side_effect_place_refuses",
+			source: goPrintProgram + `
+func marker(n int) int { fmt.Println(n); return n }
+func main() {
+	a := [3]int{10, 20, 30}
+	p := &a[marker(1)]
+	_ = p
+	fmt.Println("done")
+}
+`,
+			fingerprint: "address of a place with side effects not yet supported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			_, err := gosla.Transpile(path)
+			var refuse *gosla.Refusal
+			if !errors.As(err, &refuse) || !refuse.Pos.IsValid() || !strings.Contains(refuse.Msg, tc.fingerprint) {
+				t.Errorf("wanted a positioned refusal containing %q; got %v", tc.fingerprint, err)
+			}
+			target := filepath.Join(dir, "main.sla")
+			if rc := runMain([]string{"emit", path, "-o", target}); rc != 1 {
+				t.Errorf("gosla emit exit = %d; want 1", rc)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("failed translation left an output at %s: stat error %v", target, err)
+			}
+		})
+	}
 }

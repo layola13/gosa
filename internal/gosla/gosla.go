@@ -31,6 +31,7 @@ type emitter struct {
 	useMap       bool
 	useChan      bool
 	useStr       bool            // Str surface used: emit sla_std/str.sla imports
+	usePtr       bool            // pointer surface used: emit sa_std/core/ptr/ptr.sa import (G1/G6)
 	strVars      map[string]bool // locals currently holding Str values (vs native String)
 	strTargets   map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue []string        // one entry per loop; range loops carry an increment
@@ -131,6 +132,11 @@ func Transpile(path string) (string, error) {
 	}
 	if e.useMap {
 		hdr += "@import \"sa_std/hashmap.sa\"\n@import \"sa_std/core/option.sa\"\n"
+	}
+	if e.usePtr {
+		// G1/G6 (task 170, Muse DM 48204): ptr::null::<T>() for the
+		// pointer zero value and PTR_ADDR for the address-of round-trip.
+		hdr += "@import \"sa_std/core/ptr/ptr.sa\"\n"
 	}
 	if e.useChan {
 		hdr += "@import \"sa_std/task.sai\"\n@import \"sa_std/thread.sa\"\n@import \"sa_std/core/result.sa\"\n"

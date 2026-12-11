@@ -460,3 +460,344 @@ func main() {
 		})
 	}
 }
+
+// TestAddrOfScalarOracle pins the G1 fix (task 170, Muse DM 48204):
+// Go &place on a scalar lowers to SLA native address-of via the
+// address-of round-trip — bind the address to a u64 temp with
+// PTR_ADDR, then cast the temp back (`(tmp as *T)`). The temp must
+// be annotated `: u64` (an unannotated temp does not infer u64 and
+// the cast then fails at codegen; raw probes r51-r55 vs r27). Each
+// case compares the built program's stdout with the Go oracle and
+// checks the emitted SLA contains the round-trip fragments in order.
+func TestAddrOfScalarOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order.
+	}{
+		{
+			name: "addr_of_scalar_local_incdec",
+			source: goPrintProgram + `
+func main() {
+	x := 20
+	p := &x
+	*p++
+	fmt.Println(x)
+}
+`,
+			wantInSLA: []string{
+				`@import "sa_std/core/ptr/ptr.sa"`,
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"let p = (__t1 as *i64);",
+				"(*p) = (*p) + 1;",
+			},
+		},
+		{
+			name: "addr_of_array_element_incdec",
+			source: goPrintProgram + `
+func main() {
+	a := [3]int{10, 20, 30}
+	p := &a[1]
+	*p++
+	fmt.Println(a[1])
+}
+`,
+			wantInSLA: []string{
+				"let __t1: u64 = PTR_ADDR(&a[1]);",
+				"let p = (__t1 as *i64);",
+				"(*p) = (*p) + 1;",
+			},
+		},
+		{
+			name: "addr_of_struct_field_incdec",
+			source: goPrintProgram + `
+type T struct{ B int }
+func main() {
+	s := T{B: 20}
+	p := &s.B
+	*p++
+	fmt.Println(s.B)
+}
+`,
+			wantInSLA: []string{
+				"let __t1: u64 = PTR_ADDR(&s.b);",
+				"let p = (__t1 as *i64);",
+				"(*p) = (*p) + 1;",
+			},
+		},
+		{
+			name: "addr_of_scalar_call_arg_incdec",
+			source: goPrintProgram + `
+func use(p *int) {
+	*p++
+}
+func main() {
+	x := 20
+	use(&x)
+	fmt.Println(x)
+}
+`,
+			wantInSLA: []string{
+				"fn use(p: *i64) -> void {",
+				"(*p) = (*p) + 1;",
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"use((__t1 as *i64));",
+			},
+		},
+		{
+			name: "addr_of_scalar_return_incdec",
+			source: goPrintProgram + `
+func f() *int {
+	x := 20
+	return &x
+}
+func main() {
+	p := f()
+	*p++
+	fmt.Println(1)
+}
+`,
+			// The returned value cannot be asserted without a *p
+			// read (G3, out of scope); the oracle is a constant
+			// print proving emit+build+run. The round-trip fragments
+			// pin the lowering. (Returning the address of a
+			// function-local is a stack address; a heap escape is a
+			// follow-on — see RESULT-GOSLA-POINTER-G1G6-FIX-170.md.)
+			wantInSLA: []string{
+				"fn f() -> *i64 {",
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"return (__t1 as *i64);",
+			},
+		},
+		{
+			name: "addr_of_scalar_map_value_g11",
+			source: goPrintProgram + `
+func main() {
+	x := 20
+	m := make(map[int]*int)
+	m[1] = &x
+	*m[1]++
+	fmt.Println(x)
+}
+`,
+			// G11 target program (determination p17b): blocked by G1
+			// only. The map insert takes the genuine *i64 from the
+			// round-trip; the *m[1]++ lowering is the item-3 form.
+			wantInSLA: []string{
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"m.insert(1, (__t1 as *i64));",
+				"let __t2: *i64 = m.get(1).copied().unwrap_or_default();",
+				"(*__t2) = (*__t2) + 1;",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
+
+// TestAddrOfStructCallArgOracle pins the G1 aggregate call-argument
+// form (task 170, Muse DM 48204): a bare borrow is accepted as a call
+// argument to a *T parameter (raw probes r8/r24), while the
+// round-trip gives the wrong address for aggregates (r41-r49). The
+// emitter renders &t bare in that position only.
+func TestAddrOfStructCallArgOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order.
+		notInSLA  []string // Forms that must be absent.
+	}{
+		{
+			name: "addr_of_struct_call_arg_bare_borrow",
+			source: goPrintProgram + `
+type T struct{ B int }
+func bump(p *T) {
+	(*p).B++
+}
+func main() {
+	t := T{B: 20}
+	bump(&t)
+	fmt.Println(t.B)
+}
+`,
+			wantInSLA: []string{
+				"fn bump(p: *T) -> void {",
+				"(*p).b = (*p).b + 1;",
+				"bump(&t);",
+			},
+			notInSLA: []string{
+				"PTR_ADDR(&t)",
+				"(__t1 as *T)",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			for _, fragment := range tc.notInSLA {
+				if strings.Contains(sla, fragment) {
+					t.Errorf("form %q must be absent in emitted SLA:\n%s", fragment, sla)
+				}
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
+
+// TestPointerZeroValueOracle pins the G6 fix (task 170, Muse DM
+// 48204): a *T zero value is ptr::null::<T>(). `var p *T` binds the
+// null; a struct literal with a missing *T field pre-fills
+// `p: ptr::null::<T>()` (narrowing the G8 refusal); make([]*T, n)
+// fills with the null. Each case compares the built program's stdout
+// with the Go oracle and checks the emitted SLA contains the null
+// fragments in order.
+func TestPointerZeroValueOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string // Fragments required in this order.
+	}{
+		{
+			name: "var_ptr_nil_then_addr_assign_incdec",
+			source: goPrintProgram + `
+func main() {
+	var p *int
+	x := 20
+	p = &x
+	*p++
+	fmt.Println(x)
+}
+`,
+			wantInSLA: []string{
+				"let p = ptr::null::<i64>();",
+				"let __t1: u64 = PTR_ADDR(&x);",
+				"p = (__t1 as *i64);",
+				"(*p) = (*p) + 1;",
+			},
+		},
+		{
+			name: "var_ptr_nil_then_ptr_assign_incdec",
+			source: goPrintProgram + `
+func main() {
+	var p *int
+	y := 20
+	q := &y
+	p = q
+	*p++
+	fmt.Println(y)
+}
+`,
+			wantInSLA: []string{
+				"let p = ptr::null::<i64>();",
+				"let __t1: u64 = PTR_ADDR(&y);",
+				"let q = (__t1 as *i64);",
+				"p = q;",
+			},
+		},
+		{
+			name: "struct_literal_missing_ptr_field_null",
+			source: goPrintProgram + `
+type S struct {
+	P *int
+	A int
+}
+func main() {
+	s := S{}
+	_ = s
+	fmt.Println(1)
+}
+`,
+			wantInSLA: []string{
+				"let s = S { p: ptr::null::<i64>(), a: 0 };",
+			},
+		},
+		{
+			name: "struct_literal_keyed_omitting_ptr_field_null",
+			source: goPrintProgram + `
+type S struct {
+	P *int
+	A int
+}
+func main() {
+	s := S{A: 1}
+	_ = s
+	fmt.Println(1)
+}
+`,
+			wantInSLA: []string{
+				"let s = S { p: ptr::null::<i64>(), a: 1 };",
+			},
+		},
+		{
+			name: "make_slice_of_ptr_fills_null",
+			source: goPrintProgram + `
+func main() {
+	s := make([]*int, 2)
+	fmt.Println(len(s))
+}
+`,
+			wantInSLA: []string{
+				"s.push(ptr::null::<i64>());",
+			},
+		},
+		{
+			name: "var_ptr_nil_binds_null",
+			source: goPrintProgram + `
+func main() {
+	var p *int
+	fmt.Println(1)
+	_ = p
+}
+`,
+			wantInSLA: []string{
+				"let p = ptr::null::<i64>();",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			oracle := goOracle(t, dir, path)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
