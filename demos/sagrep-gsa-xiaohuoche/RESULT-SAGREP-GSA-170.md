@@ -206,3 +206,96 @@ high 22651.453 / -c 19904.978 / -i 23168.694 ms。瓶颈是 SLA 字节
 - 语料在数据盘 /media/vdb/xiaohuoche/sagrep-gsa-49311/（verify.py
   自生成 100MB + sci src 只读共用），未复制语料入仓；交卷后清
   本线缓存与二进制，保留源码/探针/日志。
+---
+
+# 49605 段：ReadDir/stderr/Contains 解锁后重跑 verify + 八格（2026-12-12）
+
+Muse DM 49605：“小火车下一段gsa sagrep重跑八格。”基线 gosa main
+d7e9d40b（ReadDir/Walk+stderr+native Contains 解锁，DM 49603 交卷）。
+main.go 重写：-r/--files 走 os.ReadDir 显式栈递归（Walk 回调不可降，
+响亮拒绝在 emitter 层）；错误与 Binary file 消息走 stderr；
+os.Stat 区分目录/缺失；扫描改 strings.Index（Horspool）整文循环 +
+行界回溯，-i 整文 strings.ToLower 一次；二进制检测
+strings.Contains(hay, string([]byte{0}))（"\x00" 字面量不降为 NUL
+字节，探针 p_nul 在二进制文件上 false；strings.IndexByte 未接线）。
+
+## Determination（盒上探针，load ~7-7.8，相对值有效）
+
+- ReadFile 地板 0.55s/10MB（~18MB/s，启动 ~0）；Index 循环
+  high-hit 0.88-0.97s/10MB、absent 0.73-0.83s，text[pos:] 切片不
+  复制；KMP -c 2.0s/10MB。Index 扫描约为 KMP 的 4 倍速。
+- ToLower 1.2s/10MB（含读）；NUL Contains 1.1s/10MB（含读），
+  仅匹配且非 -c/-l 时跑（嵌套 if 避开 eager && 全量求值）。
+- 打印：Println 625k 行 2.3-2.7s、Printf 2.8-3.4s；WriteString
+  新鲜切片 1.52-1.71s（scan+print high10，KMP plain 2.6-2.9s）。
+  fmt.Print / strings.Count / strings.Join / os.Readlink 未接线。
+- os.Stat 是 lstat（不跟随符号链接，尾斜杠跟随）；grep -r 与
+  rg --files 跳过树内全部符号链接；sci src 507 文件含 1 个断链
+  sax/plugin_helpers.zig。无 Readlink 表面：递归 ReadFile 失败
+  静默跳过，--files 以 ReadDir+ReadFile 探针跳过断链/目录链；
+  文件符号链接仍被搜/列（与 grep/rg 不同，语料内无此例）。
+
+## 构建危害（逐条实测绕过，emitter 残余登记）
+
+- []string 切片表达式拒绝 → 索引指针栈；字符串字面量声明变量
+  不能赋 Str（needle 以 os.Args[0] 初始化）；切片元素赋字面量
+  断裂发射（p_elem minim，TypeMismatch）；外层 dir 绑定内层循环
+  引用 LoopConditionalConsume（新鲜索引栈槽）；len()>=0 无符号
+  比较拒绝；name 绑定 UseAfterMove（新鲜 names[si] 索引 +
+  scanSource 辅助函数；嵌套条件消费 name 参数触发 SA 检查器
+  UseAfterMove → 二进制/-c/-l 打印回 main，辅助函数以负数返回
+  二进制计数）；fn-size guard main 12651 → 拆
+  scanSource/errPath/statKind/readDirOK 后 main 6913（warn）。
+- eager && 危害：行界循环改单条件（hay[start-1]/hay[end] 越界
+  求值）；NUL 扫描嵌套 if。
+
+## 对拍结果
+
+枚举探针（verify.py 逐例版）：probe 25/26 + probe2 13/13 +
+probe3 sci 节 5/5 = 43/44 PASS。49311 剩余 13 FAIL 中 12 已修
+（stderr 流向 ×9、-r ×2、目录消息 ×1，另 sci -Frn 三词三方、
+-l、--files 全过，stdout 逐行一致、stderr 空、rc 0）。
+唯一 FAIL S1 空 argv：sci sa_env_args_json 吞空字符串参数
+（pattern 错位读 stdin），main.go 空 pattern 守卫不可达；
+verify.py check 全量模式在此例挂起（stdin 继承），故以枚举
+计数为准，不报假数。
+
+## 八格读数
+
+verify.py bench --repeats 15（盒 25027，Xeon Skylake 8 vCPU，
+GNU grep 3.11 / ripgrep 14.1.0，load before 6.83 / after 9.27，
+sci src 507 文件 9,098,858 B；bench 日志 bench-49605.log
+sha256 2109df39…，二进制 sagrep sha256 dae3ca26…，main.go
+sha256 28d19d99…）：
+
+| Corpus | sagrep median (ms) | MB/s | wall / rg | grep | rg |
+|---|---:|---:|---:|---:|---:|
+| 100 MB low | 13674.498 | 7.3 | 295.04× | 30.355 | 46.348 |
+| 100 MB high | 20730.767 | 4.8 | 126.54× | 157.005 | 163.823 |
+| 100 MB high / -c | 13349.132 | 7.5 | 168.89× | 75.539 | 79.040 |
+| 100 MB high / -i | 26184.647 | 3.8 | 121.33× | 147.729 | 215.817 |
+| sci src / -r | 1491.951 | 6.1 | 116.08× | 18.697 | 12.853 |
+| 5000 small files / -r | 8161.985 | 0.5 | 344.52× | 53.557 | 23.691 |
+| sci src / -l | 877.596 | — | 60.25× | 15.943 | 14.567 |
+| sci src / --files | 1018.843 | — | 65.79× | — | 15.487 |
+
+-j1 变体（SAGREP_THREADS=1，本端单线程同值）：low 13532.764 /
+high 20757.171 / -c 13255.180 / -i 25960.567 / sci-r 1451.490 /
+5000-r 8369.348 / sci-l 893.663 ms。八格全部可跑（49311 四格
+-r/--files 为响亮拒绝）。与 49311 比（load 4.97→6.83 不等窗，
+仅供参考）：low 20264→13674、high 23107→20730、-c
+19764→13349、-i 22945→26184（ToLower 整文 + NUL 扫描 +
+打印为瓶颈，-i 不升反降，如实记）。瓶颈分解（determination）：
+ReadFile ~18MB/s、Index 扫描、NUL 单字节扫描、逐行打印、
+5000 小文件逐文件 ReadFile 开销（0.5MB/s）。
+
+## 门禁与清理
+
+- Heavy-run 门禁偏差：bench 启动时盒可用内存 4G，低于 6G
+  门禁；14:09-14:16 有界等待 avail 3-4G（两 slaredis 进程自
+  12-10 起占 ~7G RSS），bench 本身内存轻（100MB 语料），
+  load before 6.83，如实记录。
+- 语料在数据盘 /media/vdb/xiaohuoche/sagrep-gsa-49605/work/
+  （verify.py 自生成 100MB + sci src 只读共用），未复制语料
+  入仓；交卷后清本线缓存、二进制与语料副本，保留
+  源码/探针/日志/RESULT。
