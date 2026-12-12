@@ -400,3 +400,68 @@ isolated in SLA probes — named residual).
   reads, os.Chdir, bytes.Index/ToLower, strings.Split/
   LastIndex/IndexByte/Count/Join, fmt.Sprintf, []byte(string),
   []byte helper parameters.
+
+## Scan-core next segment (Muse DM 49971; F/G authorized DM 50036)
+
+Determination: the 5000-file worst ratio and the ~44-200us
+str_concat cost are one mechanism in the sci runtime, not the
+emitter and not header binding (bind/append measured ~1us/op).
+Owned strings are registry handles: sa_string_concat ->
+stringConcat allocated with page_allocator (mmap per string)
+and openOwnedBuffer -> registerResource linearly scanned the
+slot array from 0, copying a 256B Resource per slot, so cost
+grew linearly with live strings (concat 43us/op at 5k,
+216us/op at 20k, 80k run killed at 320MB RSS). Index skip-init
+is 0.14us/call (not the wall); Index body ~7us/call on 886B;
+Printf 7.8us/line, WriteString pieces 9.5us/line.
+
+F (sci runtime, landed sci main 832ffba390d788a361a7bd109eb02ce02caa6ef9
+on base ca28dc0f, 9 files +98/-59): string producers + stringConcat on
+smp_allocator via allocator-recording openOwnedBufferAlloc /
+openOwnedByteBufferAlloc; registry next-free cursor (append
+directly when cursor at end, takeResourceLocked pulls it
+back); registry_slots on smp; fs read_file/read_to_string
+buffers and dir-entry names/list on smp. s_concat_drop 20k:
+4941ms -> 23.9ms (1.2us/op). Windows runtime mirror untouched
+(own free-slot lists, internally consistent) — residual.
+
+G (gosla emitter Vec-extend adopt bypass): not done, with
+evidence. Str.ptr is a registry handle for owned strings, so
+adopting a raw Vec buffer header is invalid (probe printed
+shifted garbage); with F, concat/string(data) cost ~1.2us/op
+and the bypass has nothing left to win.
+
+Toolchain pairing note: sci main ca28dc0f built fresh denies
+fs reads (policy bootstrap skew vs plugin; clean tree same,
+not F). Verify/bench therefore on pinned dd853f20 copy + F
+patch. Verify 43/44 (S1 empty argv only), twice.
+
+Eight-grid repeats 15, load 8.50 -> 8.26, avail 6G at start,
+bench log sha256 c97cc2b7...:
+
+| Corpus | F ms | F xrg | 49956 ms | 49956 xrg |
+|---|---:|---:|---:|---:|
+| 100 MB low | 3095.438 | 71.05x | 3109.781 | 79.59x |
+| 100 MB high | 8076.094 | 44.37x | 7909.113 | 46.78x |
+| 100 MB high / -c | 6443.474 | 63.29x | 5624.616 | 74.10x |
+| 100 MB high / -i | 9033.220 | 35.66x | 8319.662 | 37.39x |
+| sci src / -r | 522.114 | 30.45x | 560.452 | 37.61x |
+| 5000 small files / -r | 1561.244 | 44.36x | 5010.346 | 178.65x |
+| sci src / -l | 200.596 | 16.53x | 266.043 | 23.74x |
+| sci src / --files | 79.154 | 10.38x | 119.761 | 18.46x |
+
+All eight ratios improved. Scan-bound cells (high/-c/-i) ms
+are worse than the 49956 window; same-window old-vs-F -c
+alternating runs are comparable (5561/5377, 5720/5657,
+5498/6277), so no F regression is claimed or hidden there —
+those cells are Index/print bound, unchanged by F.
+5000-cell decomposition after F (trav probes): traversal+
+concat 676ms, +ReadFile 1016ms, +gather 1458ms, +print
+1514ms. Remaining per-file cost: ReadDir lowering entry
+calls/sort/name copies, ReadFile copies, gather copies.
+
+Residuals (named): S1 empty argv; in-tree file symlink and
+unreadable-file deviations; -i ASCII; needle-newline;
+Windows runtime string allocator mirror; Index body and
+per-line print on scan cells; ReadDir lowering per-entry
+cost; missing emitter surfaces as before.
