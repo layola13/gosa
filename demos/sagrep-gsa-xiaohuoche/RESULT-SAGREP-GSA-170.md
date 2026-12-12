@@ -583,3 +583,36 @@ per-line parts append + slice cost remains; ReadDir lowering
 per-entry cost; in-tree file symlink / unreadable deviations;
 -i ASCII; needle-newline; Windows runtime mirror; missing
 emitter surfaces as before (Builder/LastIndex/Join/Itoa).
+
+## Low-cell segment (DM 50710, determination 50742, approval 50749)
+
+Probe decomposition of low cell (10 MB, interleaved medians):
+ReadFile ~14%, string(data) ~17%, NUL bytes.IndexByte byte loop
+~25%, Index(hay[pos:]) scan ~30% (slice materialisation + naive
+runtime index_of), print/misc rest. Walls: main.go shape (NUL)
++ emitter shapes (scan slice, string conversion).
+Implemented (a)+(b): main.go NUL via strings.Index(txt,
+string([]byte{0})) at 5 sites, bytes import dropped; emitter
+Index/Contains(hay[pos:],n) -> __gosla_str_index_from (runtime
+from offset), string([]byte) -> __gosla_str_from_bytes bulk
+packed copy. Emitter landed gosa main aa400f07 (base c7aa6aab,
+4 files +137/-4).
+Silent-mistranslation found+fixed: SLA string literals do not
+share Go escapes ("\x00" len 3, "\xff" InvalidUtf8); emitter now
+loud-refuses \x/\u/\U/octal escapes in literals and string
+consts. First build with "\x00" needle regressed verify binary
+detection (21/26+12/13); string([]byte{0}) needle restored
+43/44 (25/26+13/13+5/5, S1 empty-argv only).
+Tests: TestStrIndexNativeOracle PASS incl. new index_from_edges
++ string_bytes_bulk native legs (187s); plain go test
+./cmd/... ./internal/... PASS (529s). Native full + demos gate
+not run (load); recorded honestly.
+Same-window interleaved (load 13.7->24.6): low10 1701->1404ms,
+low100 16395->13694ms median (~0.83x). Eight-grid attempt
+again destroyed by load (low 18408ms/103.7x, high timeout,
+load 15->33); eight-grid debt from ruling 50702 remains,
+Index table still last complete grid.
+Residuals: runtime index_of naive per-offset (sci Horspool/
+memchr needs ruling), string(data) bulk copy still a copy,
+ReadFile + scan dominate low cell now; S1; -i ASCII;
+needle-newline; Windows mirror; missing emitter surfaces.

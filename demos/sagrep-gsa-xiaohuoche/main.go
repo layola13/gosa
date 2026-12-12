@@ -7,10 +7,9 @@
 // lowered). The scan is a strings.Index (Horspool) loop over the
 // whole text, jumping past each matched line end; -i lowercases
 // the text once with strings.ToLower. Binary detection is
-// bytes.IndexByte over the retained []byte (49743 profiling:
-// strings.Contains NUL scan 18MB/s vs bytes.IndexByte 180MB/s;
-// ReadFile/ToLower/str_concat costs are emitter-surface, recorded
-// in RESULT-SAGREP-GSA-170.md).
+// strings.Index(text, string([]byte{0})) on the converted text (50710
+// profiling: bytes.IndexByte lowers to an emitted Vec byte loop,
+// ~25% of the low cell; native index_of NUL scan is ~4x cheaper).
 // Print path (50426): matching lines are collected as strings
 // during the scan (prefix built by concat, not fmt.Printf) and
 // written in concat16 batches; per-line WriteString/Printf was
@@ -29,7 +28,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -72,9 +70,8 @@ func readDirOK(p string) bool {
 // the source is binary with a match (caller prints the binary
 // message). text is the original content (printed), hay the
 // search text (lowercased copy under -i, else == text). binary
-// is precomputed by the caller with bytes.IndexByte over the
-// retained []byte (only when !flagC && !flagL; []byte helper
-// parameters are not supported). The scan jumps pos past each
+// is precomputed by the caller with strings.Index(text, string([]byte{0}))
+// (only when !flagC && !flagL). The scan jumps pos past each
 // matched line end, so same-line matches are deduped by
 // construction; line end is found with strings.Index("\n")
 // instead of a byte walk (49743 profiling: walks +3.18s/100MB
@@ -278,11 +275,12 @@ func main() {
 						hadError = true
 					} else {
 						names = append(names, root)
-						texts = append(texts, string(data))
+						txt := string(data)
 						bin := false
 						if needBinary {
-							bin = bytes.IndexByte(data, 0) >= 0
+							bin = strings.Index(txt, string([]byte{0})) >= 0
 						}
+						texts = append(texts, txt)
 						binaries = append(binaries, bin)
 					}
 				}
@@ -337,11 +335,12 @@ func main() {
 						data, ferr := os.ReadFile(path)
 						if ferr == nil {
 							names = append(names, path)
-							texts = append(texts, string(data))
+							txt := string(data)
 							bin := false
 							if needBinary {
-								bin = bytes.IndexByte(data, 0) >= 0
+								bin = strings.Index(txt, string([]byte{0})) >= 0
 							}
+							texts = append(texts, txt)
 							binaries = append(binaries, bin)
 						}
 						// ReadFile failure in recursion:
@@ -376,11 +375,12 @@ func main() {
 			os.Exit(2)
 		}
 		names = append(names, "")
-		texts = append(texts, string(data))
+		txt := string(data)
 		bin := false
 		if needBinary {
-			bin = bytes.IndexByte(data, 0) >= 0
+			bin = strings.Index(txt, string([]byte{0})) >= 0
 		}
+		texts = append(texts, txt)
 		binaries = append(binaries, bin)
 	} else {
 		fi := 0
@@ -398,11 +398,12 @@ func main() {
 					}
 					stdinDone = true
 					names = append(names, "(standard input)")
-					texts = append(texts, string(data))
+					txt := string(data)
 					bin := false
 					if needBinary {
-						bin = bytes.IndexByte(data, 0) >= 0
+						bin = strings.Index(txt, string([]byte{0})) >= 0
 					}
+					texts = append(texts, txt)
 					binaries = append(binaries, bin)
 				}
 			} else {
@@ -424,11 +425,12 @@ func main() {
 						hadError = true
 					} else {
 						names = append(names, name)
-						texts = append(texts, string(data))
+						txt := string(data)
 						bin := false
 						if needBinary {
-							bin = bytes.IndexByte(data, 0) >= 0
+							bin = strings.Index(txt, string([]byte{0})) >= 0
 						}
+						texts = append(texts, txt)
 						binaries = append(binaries, bin)
 					}
 				}
