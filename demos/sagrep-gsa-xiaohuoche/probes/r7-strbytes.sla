@@ -1,0 +1,29 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let v: Vec<u8> = Vec::new();
+    v.push(104);
+    v.push(105);
+    let s: Str = str_from_bytes_v(v);
+    str_println(s);
+    let b0 = str_byte_at(s, 0);
+    println("b0={}", b0);
+    if b0 == 104 {
+        println("byte-eq-ok");
+    };
+    let w: Vec<u8> = Vec::new();
+    w.push(str_byte_at(s, 1));
+    println("w0={}", w[0]);
+    if w[0] == 105 {
+        println("vec-index-ok");
+    };
+    let n: i64 = __fwd_helper(3);
+    println("fwd={}", n);
+    return 0;
+}
+
+fn __fwd_helper(x: i64) -> i64 {
+    return x + 1;
+}

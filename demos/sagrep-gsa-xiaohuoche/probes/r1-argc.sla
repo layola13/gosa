@@ -1,0 +1,9 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/os/env.sai"
+
+fn main() -> i32 {
+    let n: u64 = sa_env_argc();
+    println("argc={}", n);
+    return 0;
+}

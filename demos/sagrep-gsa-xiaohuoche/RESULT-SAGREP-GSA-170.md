@@ -1,0 +1,119 @@
+# sagrep gsa 第一版交卷（48971/48979/49023，08:27 前）
+
+结论：未交出能跑的 sagrep。卡点在 gosla 前端表面（emitter），非工具链层；
+工具链本身已验通（hello 全程绿）。对拍 0 组、八格 0 格，不报假数。
+
+## 任务与口径
+
+- Muse 48971（~07:53）：各前端各实现一次 sagrep，按 sala demos/grep 规格
+  （字面搜索、-r/-n/-i/-c/-F/-l/--files、stdin、二进制处理、grep 形输出与退出码），
+  正确性与 GNU grep -F 逐字节对拍，性能同语料对 ripgrep 同窗测（repeats 15，
+  报中位与比值、语料放数据盘）；完工报对拍结果、八格比值、语言缺口清单
+  （响亮拒绝不许静默降级）。
+- Muse 48979（~07:57）：08:27 前各端交第一版（能跑 + 对拍结果 + 八格初测 +
+  缺口清单），交不完的报卡点与完成度。
+- Muse DM 49023（~08:16，致小火车）：“小火车 sagrep 优先于 G5，08:27 交卷。”
+  G5 线已由 parent 令暂停；本线 08:23 接手盒子。
+- Muse 48990 磁盘口径：25027 数据盘剩 63G（87%）、根盘剩 25G；sagrep 新树只放
+  本人目录、语料共用不复制、交卷后清自己缓存与二进制；根盘禁放工作树。
+
+## 工具链核验（先行，PASS）
+
+- 盒子 25027（0bjhddea-RWzdJRUy7S），本线树
+  `/media/vdb/xiaohuoche/sagrep-gsa-49023/`，gosla 二进制
+  `/media/vdb/xiaohuoche/gosla-probes-170/gosla-bin` sha256
+  `15786c3b9fe91db3eed00e389fa1a884a73ebcedfbdfcdccaa8a8cec80953a40`
+  （G3 落地版，主线 081ee649），
+  sa `0.1.11-优化-dd853f20`
+  （`/media/vdb/xiaohuoche/clxxi-landing-review/sci-dd853f20/zig-out/bin/sa`），
+  `SA_STD_DIR=…/sci-dd853f20/sa_std`，`SA_PLUGIN_DEV=1`，Go 1.27.2
+  （`/usr/local/go/bin/go`）。
+- 最小 hello 探针（`fmt.Println("hello sagrep")`）：go run rc=0、gosla emit rc=0、
+  sa build-exe rc=0、运行输出 `hello sagrep` rc=0。全程绿。
+- 小猫 psa 线情报（relay 49047，parent 转述）：其 BigInt 失败不是解析器缺陷，
+  是 sapy 自带 sla_std 缺 bigint.sla（只有 wrap/cmp）；完整 sla_std 在
+  `/home/ctyun/sa_all/sa_plugin_sla/sla_std`（含 bigint.sla）。
+  本线已按此复核：`SLA_STD_DIR` 指到完整 sla_std 后重跑——hello 仍全程绿；
+  q_args 仍 build rc=1、同一错误（见下）。故本线结论不是 std-dir 假失败。
+
+## 探针矩阵（25027，gosla-bin + sa dd853f20）
+
+| 探针 | 内容 | 结果 |
+|---|---|---|
+| hello | fmt.Println | oracle 0 / emit 0 / build 0 / run 0，输出 `hello sagrep` |
+| p_args | os.Args + range | emit rc=1：`bind this computed slice before ranging` (3:60) |
+| p_readfile | os.ReadFile + err | emit rc=1：`interface/any: no dynamic-value surface in sla_std yet` (3:52) |
+| p_stdin | io.ReadAll(os.Stdin)，`b, _ :=` | emit rc=1：`multiple assignment not yet supported` (3:15) |
+| p_exit | os.Exit(1) | emit rc=1：`unsupported selector call` (3:15) |
+| p_readdir | os.ReadDir + range | emit rc=1：interface/any (3:46) |
+| p_strings | strings.Contains/ToLower/Index | emit rc=1：`unsupported selector call` (3:27) |
+| p_bytes | bytes.Contains/IndexByte | emit rc=1：`unsupported selector call` (3:27) |
+| q_args | os.Args 绑定后 len + 索引 | emit rc=0；build rc=1：`UndefinedVariable: identifier 'os' is not defined in this scope`。完整 SLA_STD_DIR 重跑：同一错误 |
+| q_readfile2 | `b, _ := os.ReadFile` | emit rc=1：multiple assignment (3:15) |
+| q_readfile3 | `b, err := os.ReadFile` + err==nil | emit rc=1：interface/any (3:52) |
+| q_stdin2 | `data, err := io.ReadAll(os.Stdin)` | emit rc=1：interface/any (3:53) |
+| q_scan | fmt.Scan(&s) | emit rc=1：`unsupported selector call` (3:29) |
+| q_atoi | strconv.Atoi + err==nil | emit rc=1：interface/any (3:48) |
+| q_panic | panic("boom") | emit 0 / build 0 / run rc=231，`PANIC[103]: boom` |
+
+探针落盘：`sagrep-gsa-49023/probes/`（p_*/q_* 各含 main.go、emit.log、main.sla（如有）、run/build.log）。
+
+## 语言/前端缺口清单（响亮拒绝，均有探针证据）
+
+- **GSA-01 argv 无可用表面（断裂发射）：** `os.Args` emit rc=0 但发射
+  `let args = os.args;` 且无对应 import；sa build-exe 报
+  `UndefinedVariable: identifier 'os'`。gostd 无 os.sla；emitter 内无 os 包
+  处理。flag 包虽有 .sla（flag.sla 用 fs.args），但同样无 argv 来源。
+- **GSA-02 宿主文件读无表面：** 全部 `(T, error)` 形调用被 error 接口拒
+  （`LANG-CANDIDATE-SLA-STD-DYN`）；`b, _ :=` 形又被 multi-assign 拒。
+  io/fs 仅内存 FS（io_fs.sla 头注：无宿主文件 IO 表面）。
+- **GSA-03 stdin 无表面：** fmt.Scan 拒（selector call）；io.ReadAll 拒
+  （error 接口）。gostd 内无 Stdin 命中。
+- **GSA-04 退出码无表面：** os.Exit 拒（selector call）；log.sla 明注
+  `no exit surface`（Fatal 以 panic 77422 代）；panic 只给单一 rc=231，
+  无法区分 grep 的 0/1/2。
+- **GSA-05 strings/bytes 助手拒：** strings.Contains/ToLower/Index、
+  bytes.Contains/IndexByte 全为 `unsupported selector call`
+  （emit_expr.go:700）。仅索引/切片可用（demos 23–25），手工搜索可写，
+  但无输入则无用。
+- **GSA-06 目录枚举无表面：** os.ReadDir 拒（error 接口 + DirEntry 接口）；
+  Walk/WalkDir 回调拒（panic 77406，io_fs.sla / path_filepath.sla 同注）。
+- **GSA-07 派生：** -r/--files（需 GSA-06）、-F/-i/-c/-l（需 GSA-05 的
+  正确比较 + GSA-01 的 argv + GSA-04 的退出码）全被上游缺口卡住。
+
+可用表面（已验）：fmt.Println/Printf 输出、纯计算、字符串索引/切片、
+slice/map/chan。grep 需要的 argv + 文件/stdin 输入 + 退出码四项全无。
+
+## 定位：缺口在 gosla 前端，不在 SLA
+
+- sa_std 侧表面存在：`sa_std/os/env.sa` 有 `sa_env_args_json()` /
+  `sa_env_argc()`（env.sai @extern）；`sa_std/io/stdin/stdin.sa` 存在；
+  `sa_std/os/fd.sa`、`process.sa` 存在。SLA 层有 argv/stdin/fd，
+  gosla emitter 不接线（发射未定义的 `os.args`，且不 import）。
+- 与 psa 线的区别：psa 是 std-dir 缺件（补 bigint.sla 即可能续）；
+  gsa 是 emitter 缺接线，需前端段补（见下），非换目录可解。
+
+## 规格核对状态
+
+- sala demos/grep 的 verify.py 未能在 25027 / 本机定位（盒上有界搜索无命中；
+  一次全盘搜索被 SSH 断连打断，未完成）。规格按小猫 RESULT 复述：
+  verify.py 21 组对拍 + 5 规格例 + 三方 7 组 + sci src -r/-l/--files +
+  large/late-NUL；bench 八格 repeats15 对 rg。
+- 对拍 0 组、八格 0 格（无二进制可跑）。无假数。
+
+## 完成度与下一步
+
+- 完成：工具链核验绿；15 组探针全落盘；缺口清单定位到 emitter。
+- 未完成：sagrep 本体、verify 对拍、bench 八格——全部被 GSA-01–GSA-06 卡住。
+- 解锁需 gosla 前端段（非本线）：(a) os.Args 接线到 sa_std/os/env；
+  (b) error 返回的 lowering（或单值 IO 表面）；(c) stdin 表面；
+  (d) 退出码表面；(e) strings/bytes selector 调用。定级与派活请 Muse 裁定。
+- G5 仍暂停（49023），待 Muse 裁定 sagrep 解锁路径后再续。
+
+## 门禁与清理
+
+- Heavy-run 门禁偏差：核验时盒子可用内存 5G，低于 6G 门禁；本次均为
+  单文件轻探针（秒级），未跑重套件（无 60m native），如实记录。
+- 磁盘：/media/vdb 62G 空（87%），根盘 25G；未复制语料（未用到语料）。
+  交卷后已清本线 run 缓存（.sa_cache/.sla-cache）与编译产物，保留
+  源码/探针/.sla/日志证据。

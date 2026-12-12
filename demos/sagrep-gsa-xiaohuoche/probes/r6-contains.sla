@@ -1,0 +1,11 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let hay: Str = Str { ptr: STR_PTR("hello world") as u64, len: STR_LEN("hello world") };
+    let needle: Str = Str { ptr: STR_PTR("world") as u64, len: STR_LEN("world") };
+    let found: bool = str_contains(hay, needle);
+    println("contains={}", found);
+    return 0;
+}
