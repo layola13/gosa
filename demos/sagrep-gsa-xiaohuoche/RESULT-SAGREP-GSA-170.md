@@ -117,3 +117,92 @@ slice/map/chan。grep 需要的 argv + 文件/stdin 输入 + 退出码四项全�
 - 磁盘：/media/vdb 62G 空（87%），根盘 25G；未复制语料（未用到语料）。
   交卷后已清本线 run 缓存（.sa_cache/.sla-cache）与编译产物，保留
   源码/探针/.sla/日志证据。
+
+---
+
+# 49311 段：verify 对拍 + 八格 + 缺口逐条修（2026-12-12）
+
+Muse DM 49311：“gsa main.go verify对拍与八格读数补齐，缺口逐条修。”
+基线为已推分支 demos/sagrep-gsa-xiaohuoche/（gosa 2356bebc / sala
+009abc13）的 main.go。规格为 sala demos/grep verify.py（盒上副本
+sha256 bab22ba9…，276 行）：21 组 GNU grep -F 对拍 + 5 规格例 +
+三方 7 组 + sci src -Frn/-l/--files + large/late-NUL；bench 八格
+repeats15 对 rg。枚举探针（逐例 PASS/FAIL，不 assert 首败）：
+sagrep-gsa-verify-probe.py（26 例）+ sagrep-gsa-verify-probe2.py
+（三方+large 13 例）。
+
+## 构建路线（已验，build.sh 入仓）
+
+gosla-bin-io（IO 解锁段构建，sha256 1f2da410…）emit main.go；
+sa 0.1.11-优化-dd853f20 build-exe main.sla -o sagrep-gsa；
+PATH 含 /tools/zig，SA_PLUGIN_DEV=1，
+SA_STD_DIR=…/clxxi-landing-review/sci-dd853f20/sa_std，
+SLA_STD_DIR=/home/ctyun/sa_all/sa_plugin_sla（完整 sla_std 的父目录，
+import 形为 "sla_std/str.sla"）。fn-size-guard warning（main 3770
+指令，warn 阈 3000/error 10000），构建 rc=0。
+
+## 对拍结果
+
+基线（已推 main.go 二进制）：枚举 26 例 11 PASS。
+本段修复后：枚举 26 例 14 PASS；三方 7/7 PASS；large 5/5 PASS
+（large-binary 仅流向错，见下）。合计枚举 39 例 26 PASS。
+sci src -Frn / -l / --files 三节被 -r/--files 响亮拒绝挡住，未跑，
+不报假数。
+
+逐条缺口处置：
+- 已修（main.go 层）：`--` 结束选项；`-` 作 stdin 文件（含多文件
+  `(standard input):` 前缀、重复 `-` 读空）；二进制检测（全文件 NUL
+  扫描，匹配时 `Binary file NAME matches` 替代行输出，-c/-l 不受
+  影响）；空 pattern 守卫 rc2；未知选项文案 `unsupported option`
+  rc2；usage rc2；-r/--files 响亮拒绝 rc2（原文案 unknown option
+  改为明示缺目录枚举表面）。
+- 扫描重写：单遍字节 KMP 状态机 + 匹配行记录后打印（二进制判定
+  同遍）。strings.Contains/ToLower 逐行实测慢（-i 2.2s/1MB）；
+  重写后 high10（10MB）plain 2.33s / -i 2.29s / -c 1.95s。
+
+剩余 FAIL 全为 emitter 表面缺口（解锁线，非 main.go 可修；探针证据：
+fmt.Fprintf/Fprintln(os.Stderr)、os.Stderr.WriteString、os.WriteFile、
+os.Stat、os.ReadDir、strings.HasPrefix、fmt.Sprintf("%v",err) 均被
+gosla-bin-io 拒：unsupported selector call / interface-any /
+ReadDir pending）：
+- stderr 流向 ×9（Q10/Q15/Q19/Q20/S2/S3/S4/S5/large-binary）：
+  消息内容与退出码均正确，仅落在 stdout 而非 stderr。需 os.Stderr
+  表面。
+- -r ×2（Q17/Q18）+ sci -Frn/-l/--files 节：需目录枚举表面
+  （os.ReadDir DirEntry）。
+- 目录作文件消息 ×1（Q21）：报 "No such file or directory" 而非
+  "Is a directory"；需 os.Stat 或 error 文本表面区分。
+- 空 argv ×1（S1）：`__gosla_os_args` 吞掉空字符串参数（pattern
+  错位成文件名、改读 stdin）；main.go 空 pattern 守卫正确但不可达。
+  需 args 接线修。
+
+## 八格读数
+
+verify.py bench --repeats 15（盒 25027，Xeon Skylake 8 vCPU，
+GNU grep 3.11 / ripgrep 14.1.0，load before 4.97 / after 5.85，
+sci src 507 文件 9,098,858 B；bench 日志 bench-49311.log
+sha256 20db40df…，二进制 sagrep-gsa-v2 sha256 d47db9bc…）：
+
+| Corpus | sagrep median (ms) | MB/s | wall / rg | grep | rg |
+|---|---:|---:|---:|---:|---:|
+| 100 MB low | 20264.573 | 4.9 | 536.77× | 30.379 | 37.753 |
+| 100 MB high | 23107.287 | 4.3 | 164.40× | 141.739 | 140.557 |
+| 100 MB high / -c | 19764.933 | 5.1 | 260.64× | 71.269 | 75.833 |
+| 100 MB high / -i | 22945.623 | 4.4 | 117.48× | 139.866 | 195.308 |
+| sci src / -r | —（exit 2 响亮拒绝） | — | — | 19.831 | 13.339 |
+| 5000 small files / -r | —（exit 2 响亮拒绝） | — | — | 56.519 | 28.417 |
+| sci src / -l | —（exit 2 响亮拒绝） | — | — | 13.800 | 12.577 |
+| sci src / --files | —（exit 2 响亮拒绝） | — | — | — | 6.846 |
+
+-j1 变体（SAGREP_THREADS=1，本端单线程同值）：low 20312.407 /
+high 22651.453 / -c 19904.978 / -i 23168.694 ms。瓶颈是 SLA 字节
+循环本身（约 4–5 MB/s）；strings.Contains/Index/ToLower 实测同量级
+非原生快速。
+
+## 门禁与清理
+
+- Heavy-run 门禁偏差：bench 启动时盒可用内存 5G，低于 6G 门禁；
+  bench 本身内存轻（100MB 语料 + 记录表），load 4.64，如实记录。
+- 语料在数据盘 /media/vdb/xiaohuoche/sagrep-gsa-49311/（verify.py
+  自生成 100MB + sci src 只读共用），未复制语料入仓；交卷后清
+  本线缓存与二进制，保留源码/探针/日志。
