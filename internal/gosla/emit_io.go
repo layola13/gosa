@@ -34,13 +34,14 @@
 //     file-as-dir Err(1).
 //   - sa_io_stderr() + sa_io_write_all write to fd 2 (stream split
 //     verified); sa_io_stdout() likewise for Fprint(os.Stdout, ...).
-//   - sa_string_index_of is Go-compatible semantically but SLOWER
-//     than the emitted byte loop (10MB absent needle: loop ~1.06s,
-//     native ~1.69s, first-byte native scan ~0.61s). The fast path
-//     is an emitted Boyer-Moore-Horspool helper (~0.10s, ~100MB/s);
-//     single-byte needles use the native scan. bytes.Contains is
-//     Horspool over Vec indexing (no Vec data pointer is reachable
-//     from .sla: field access on Vec is NotAStruct).
+//   - sa_string_index_of is Go-compatible semantically. It was
+//     slower than the emitted Horspool helper before the F runtime
+//     fix (DM 50036); remeasured DM 50249 it beats the helper
+//     (str_byte_at extern per byte probe) ~2x on scan corpora, so
+//     __gosla_str_index now delegates to it for all needles.
+//     bytes.Contains stays Horspool over Vec indexing (no Vec data
+//     pointer is reachable from .sla: field access on Vec is
+//     NotAStruct).
 //   - filepath.Walk/WalkDir callbacks cannot be lowered (closures
 //     are not function arguments): loud refusal; os.ReadDir enables
 //     recursion in user code.
@@ -1272,11 +1273,19 @@ fn __gosla_os_args() -> Vec<Str> {
 }
 `
 
-// Boyer-Moore-Horspool search (Contains unlock, DM 49444): the
-// native sa_string_index_of is slower than the old emitted byte
-// loop (measured 10MB absent needle: native ~1.69s, loop ~1.06s,
-// Horspool ~0.10s). Single-byte needles use the native scan
-// (~0.61s/10MB), which beats Horspool's degenerate skip of 1.
+// Native search (Index segment DM 50249): the emitted Horspool
+// helper probed every byte through the str_byte_at extern on both
+// hay and needle, which dominates the scan cells (10MB high-hit
+// corpus, 65k matches: helper replica 138ms vs native loop
+// 102ms incl. hay build; absent needle 144ms vs 85ms; load ~10).
+// sa_string_index_of resolves the registry handles once and scans
+// in the runtime. This supersedes the DM 49444 measurement
+// (native ~1.69s/10MB absent) from before the F runtime fix
+// (DM 50036: registry cursor + smp_allocator). Residuals: the
+// runtime scan is a naive per-offset mem.eql loop, so adversarial
+// needle/hay pairs degrade quadratically (Horspool degenerated
+// there too); the i32 result caps hay at 2GiB, as the previous
+// single-byte path already did.
 const helperStrIndex = `
 fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
     let hn: u64 = str_len(hay);
@@ -1287,33 +1296,8 @@ fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
     if nn > hn {
         return -1;
     };
-    if nn == 1 {
-        let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), 1, 0);
-        return r as i64;
-    };
-    let skip: [u64; 256] = [nn; 256];
-    let j: u64 = 0;
-    while j + 1 < nn {
-        skip[str_byte_at(needle, j) as u64] = nn - 1 - j;
-        j = j + 1;
-    }
-    let pos: u64 = 0;
-    while pos + nn <= hn {
-        let k: u64 = nn;
-        let ok: bool = true;
-        while k > 0 {
-            k = k - 1;
-            if str_byte_at(hay, pos + k) != str_byte_at(needle, k) {
-                ok = false;
-                break;
-            };
-        }
-        if ok {
-            return pos as i64;
-        };
-        pos = pos + skip[str_byte_at(hay, pos + nn - 1) as u64];
-    }
-    return -1;
+    let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0);
+    return r as i64;
 }
 `
 

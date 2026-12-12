@@ -1481,10 +1481,10 @@ func TestScanOptOracle(t *testing.T) {
 			},
 		},
 		{
-			name:   "index_array_skip",
+			name:   "index_native",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"aaaaab\", \"aab\")); fmt.Println(strings.Index(\"abcabc\", \"cabc\")); fmt.Println(strings.Contains(\"xyz\", \"yz\")) }\n",
 			wantInSLA: []string{
-				"let skip: [u64; 256] = [nn; 256];",
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
 			},
 		},
 		{
@@ -1546,6 +1546,71 @@ func TestScanOptOracle(t *testing.T) {
 			}
 			t.Run("native", func(t *testing.T) {
 				gotOut, gotErr, gotRC := nativeIOErr(t, dir, tc.args, "")
+				if gotRC != wantRC {
+					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
+				}
+				if !bytes.Equal(gotOut, wantOut) {
+					t.Errorf("native stdout = %q, Go stdout = %q", gotOut, wantOut)
+				}
+				if !bytes.Equal(gotErr, wantErr) {
+					t.Errorf("native stderr = %q, Go stderr = %q", gotErr, wantErr)
+				}
+			})
+		})
+	}
+}
+
+// TestStrIndexNativeOracle pins the DM 50249 Index segment:
+// __gosla_str_index delegates to the native sa_string_index_of for
+// all needles (the emitted Horspool helper probed every byte via
+// the str_byte_at extern). Edge shapes compare against Go oracle.
+func TestStrIndexNativeOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string
+	}{
+		{
+			name:   "index_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"hello\", \"\")); fmt.Println(strings.Index(\"\", \"x\")); fmt.Println(strings.Index(\"hi\", \"hello\")); fmt.Println(strings.Index(\"hello\", \"lo\")); fmt.Println(strings.Index(\"hello\", \"z\")); fmt.Println(strings.Index(\"aaaa\", \"aa\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_index",
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
+			},
+		},
+		{
+			name:   "contains_via_native_index",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"needle-xyz\", \"dle-x\")); fmt.Println(strings.Contains(\"needle-xyz\", \"dle-y\")); fmt.Println(strings.Contains(\"abc\", \"\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_contains",
+				"return __gosla_str_index(hay, needle) >= 0;",
+			},
+		},
+		{
+			name:   "index_loop_scan",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"ab needle cd needle ef\"; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], \"needle\"); if rel < 0 { break }; n = n + 1; pos = pos + rel + 6 }; fmt.Println(n); fmt.Println(pos) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index(",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			wantOut, wantErr, wantRC := goOracleIOErr(t, dir, path, nil, "")
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) {
+				gotOut, gotErr, gotRC := nativeIOErr(t, dir, nil, "")
 				if gotRC != wantRC {
 					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
 				}
