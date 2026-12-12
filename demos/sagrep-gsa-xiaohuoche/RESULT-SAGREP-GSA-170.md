@@ -532,3 +532,54 @@ back). Harness: cmd go test ok; native GOSLA_NATIVE=1
 -timeout 60m ok 1273.703s (load rising to ~17, avail 7G);
 diff_gate + run_cases + run_chain unittests ok; demos gate
 only pre-existing 22_concat drift.
+
+## Print + walk-back segment (Muse DM 50426, determination 50544, approval 50545)
+
+Probe-first decomposition (10MB high shape, 62.5k matches;
+round 1 load 14->17 avail 10->5G, round 2 load spike, relative
+only): scan 127, walk-back 126, forward-Index tracking 186,
+appends 115, current print replica 198, chunk16 batch 168,
+chunk4 208, fmt.Printf prefix path 440, prefix-parts+chunk16
+222, slice-only 49, WriteString x62.5k 143, one 5MB write 42.
+Mid-line needle (col 40): scan 181, walk-back 300,
+forward-Index 210, current 288, chunk16 266. Layer: print
+wall is per-line slice+WriteString 1.33us/line; fmt.Printf
+prefix path (multi/-n) +3.9us/line over plain; chunk16 concat
+batching saves 0.48us/line; lines16 (collect line slices
+during scan, chunk16 write) best plain shape in round 2
+(780 vs current 1086 vs chunk16 900, load-inflated).
+Walk-back on bench shape (needle at col 0) is ~0 (one byte
+check); mid-line walk-back +119ms/62.5k matches (47ns/byte
+str_byte_at extern); forward-Index tracking and bounded
+hybrid do not beat the byte loop on bench shape. Surface
+gaps probed loud: strings.Builder/LastIndex/Join,
+os.Stdout.Write([]byte), strconv.Itoa, make 3-arg cap all
+unwired; buf+= accumulation loop is LoopConditionalConsume.
+
+Change (main.go only, no emitter/sci change): scanSource
+collects matching line strings during the scan (plain line
+slice; multi prefix+line concat; -n hand itoa + Index-based
+line counting replacing the byte walk), writes in concat16
+batches; walk-back byte loop kept per approval. Verify
+enumeration 25/26 + 13/13 + 5/5 = 43/44 (S1 empty argv
+only). Same-window 10MB old-vs-new under load spike:
+-n 14601->4989ms, -r (corpus dir) 9315->7495ms, plain/-c/-i/
+low within noise. Checkpoint pushed gosa e37293e0 / sala
+47013575 (DM 50617).
+
+Eight-grid: NOT completed, recorded as debt per Muse ruling
+50702 (option b). Three bench attempts were destroyed by box
+CPU starvation (load spiking 7-34; rg low cell 281-385ms vs
+~44ms in the Index window, box ~6-8x slower; sagrep high
+cell single runs exceeded verify.py's 30s timeout, no
+reading). Low-cell ratio across attempts 46.0-46.7x vs Index
+segment 45.88x. Index-segment eight-grid table above remains
+the last complete grid; retest owed when a load window
+allows.
+
+Residuals (named): S1 empty argv; mid-line walk-back
+47ns/byte (sci reverse index_of would need separate ruling);
+per-line parts append + slice cost remains; ReadDir lowering
+per-entry cost; in-tree file symlink / unreadable deviations;
+-i ASCII; needle-newline; Windows runtime mirror; missing
+emitter surfaces as before (Builder/LastIndex/Join/Itoa).
