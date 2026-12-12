@@ -896,3 +896,75 @@ func main() {
 		})
 	}
 }
+
+// TestIOUnlockRefusals pins the IO-surface unlock boundaries (task 170,
+// Muse DM 49053): os.ReadDir and fmt.Scan stay loud refusals, os.Exit
+// outside main stays a loud refusal (sa_sys_exit is not implemented in
+// the pinned toolchain), error values may only be compared to nil, and
+// the synthesised __gosla_* helper names are reserved.
+func TestIOUnlockRefusals(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		fingerprint string
+	}{
+		{
+			name:        "readdir_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\".\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()) } }\n",
+			fingerprint: "interface/any: no dynamic-value surface",
+		},
+		{
+			name:        "scan_refuses",
+			source:      "package main\nimport \"fmt\"\nfunc main() { var s string; fmt.Scan(&s); fmt.Println(s) }\n",
+			fingerprint: "fmt.Scan is not yet supported",
+		},
+		{
+			name:        "exit_outside_main_refuses",
+			source:      "package main\nimport \"os\"\nfunc f() { os.Exit(1) }\nfunc main() { f() }\n",
+			fingerprint: "os.Exit outside main is not yet supported",
+		},
+		{
+			name:        "error_print_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, err := os.ReadFile(\"x\"); fmt.Println(err); fmt.Println(len(b)) }\n",
+			fingerprint: "error value \"err\" cannot be used here",
+		},
+		{
+			name:        "readfile_expr_position_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Println(os.ReadFile(\"x\")) }\n",
+			fingerprint: "only supported in assignment position",
+		},
+		{
+			name:        "readall_expr_position_refuses",
+			source:      "package main\nimport (\"fmt\"; \"io\"; \"os\")\nfunc main() { fmt.Println(io.ReadAll(os.Stdin)) }\n",
+			fingerprint: "only supported in assignment position",
+		},
+		{
+			name:        "slice_literal_side_effect_refuses",
+			source:      "package main\nimport (\"bytes\"; \"fmt\")\nfunc marker() int { return 65 }\nfunc main() { fmt.Println(bytes.Contains([]byte{byte(marker())}, []byte{65})) }\n",
+			fingerprint: "bind this slice literal before using it in an expression",
+		},
+		{
+			name:        "helper_name_collision_refuses",
+			source:      "package main\nimport \"fmt\"\nfunc __gosla_os_args() { fmt.Println(\"x\") }\nfunc main() { fmt.Println(\"done\") }\n",
+			fingerprint: "reserved for the gosla IO helpers",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			_, err := gosla.Transpile(path)
+			var refuse *gosla.Refusal
+			if !errors.As(err, &refuse) || !refuse.Pos.IsValid() || !strings.Contains(refuse.Msg, tc.fingerprint) {
+				t.Errorf("wanted a positioned refusal containing %q; got %v", tc.fingerprint, err)
+			}
+			target := filepath.Join(dir, "main.sla")
+			if rc := runMain([]string{"emit", path, "-o", target}); rc != 1 {
+				t.Errorf("gosla emit exit = %d; want 1", rc)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("failed translation left an output at %s: stat error %v", target, err)
+			}
+		})
+	}
+}

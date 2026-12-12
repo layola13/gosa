@@ -152,7 +152,14 @@ func (e *emitter) stmt(s ast.Stmt) error {
 			return e.refuse(s.Pos(), "return with live goroutines/channels not yet supported")
 		}
 		if len(st.Results) == 0 {
-			e.line("return;")
+			if e.inMain {
+				// A bare return in main exits 0. Emitting `return;`
+				// in a fn declared -> i32 is a type error
+				// (TypeMismatch in return void, p_readfile probe).
+				e.line("return 0;")
+			} else {
+				e.line("return;")
+			}
 			return nil
 		}
 		if len(st.Results) > 1 {
@@ -396,6 +403,14 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 	if len(st.Rhs) == 1 {
 		if chX, isRecv := recvChan(st.Rhs[0]); isRecv {
 			return e.recvAssign(st.Lhs, chX, st.Tok == token.DEFINE, st.Pos())
+		}
+	}
+	// IO unlock: `v, err := <(T, error) call>` / `v, _ := ...`.
+	if len(st.Lhs) == 2 && len(st.Rhs) == 1 {
+		if c, ok := ast.Unparen(st.Rhs[0]).(*ast.CallExpr); ok {
+			if kind, ok := e.classifyIOCall(c); ok {
+				return e.assignIOCall(st, kind, c)
+			}
 		}
 	}
 	if len(st.Lhs) != 1 || len(st.Rhs) != 1 {

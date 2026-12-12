@@ -98,12 +98,21 @@ func (e *emitter) rangeSlice(st *ast.RangeStmt, ty *types.Slice, wantValue bool)
 			}
 		}
 	} else {
-		if !e.freshRangeSlice(x) {
+		// IO unlock: ranging over os.Args binds the argv helper call
+		// first (the helper returns a fresh Vec<Str> each call, so
+		// the range snapshots it exactly once, as Go does).
+		if e.isOsArgs(x) {
+			carrier = e.tmp()
+			e.needArgs = true
+			e.needHexVal = true
+			e.line("let %s = __gosla_os_args();", carrier)
+		} else if !e.freshRangeSlice(x) {
 			return "", "", e.refuse(st.X.Pos(), "bind this computed slice before ranging; its backing cannot be captured here")
-		}
-		carrier = e.tmp()
-		if err := e.bindValue(carrier, x, true); err != nil {
-			return "", "", err
+		} else {
+			carrier = e.tmp()
+			if err := e.bindValue(carrier, x, true); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	limit := e.tmp()

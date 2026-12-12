@@ -39,6 +39,12 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 				return "", e.refuse(x.Pos(), "unsupported constant %q (only int/bool/string constants fold)", ex.Name)
 			}
 		}
+		// IO unlock: a lowered error value is an i32 code; only the
+		// == nil / != nil comparison (handled in BinaryExpr before the
+		// operands render) may read it.
+		if e.isErrIdent(ex) {
+			return "", e.refuse(x.Pos(), "error value %q cannot be used here; only == nil / != nil comparisons are supported (the error lowers to an i32 code)", ex.Name)
+		}
 		switch ex.Name {
 		case "true", "false", "nil":
 			return ex.Name, nil
@@ -151,6 +157,22 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 				return fmt.Sprintf("(str_compare(%s, %s) >= 0)", l, r), nil
 			}
 		}
+		// IO unlock: err == nil / err != nil lowers to a comparison
+		// of the i32 error code against 0. Intercept before the
+		// operands render, so the error ident never reaches the
+		// Ident case (which refuses every other use).
+		if ex.Op == token.EQL || ex.Op == token.NEQ {
+			op := "=="
+			if ex.Op == token.NEQ {
+				op = "!="
+			}
+			if id := asErrIdent(e, ex.X); id != "" && isNilIdent(ex.Y) {
+				return fmt.Sprintf("(%s %s 0)", id, op), nil
+			}
+			if id := asErrIdent(e, ex.Y); id != "" && isNilIdent(ex.X) {
+				return fmt.Sprintf("(%s %s 0)", id, op), nil
+			}
+		}
 		l, err := e.expr(ex.X)
 		if err != nil {
 			return "", err
@@ -172,6 +194,15 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	case *ast.SliceExpr:
 		return e.sliceExpr(ex)
 	case *ast.SelectorExpr:
+		// IO unlock: os.Args lowers to the argv helper call.
+		if e.isOsArgs(x) {
+			e.needArgs = true
+			e.needHexVal = true
+			return "__gosla_os_args()", nil
+		}
+		if e.isPkgSel(x, "os", "Stdin") {
+			return "", e.refuse(x.Pos(), "os.Stdin is only supported as the argument of io.ReadAll")
+		}
 		// G3: a StarExpr base is field access through a pointer,
 		// not a whole-value deref: (*p).b is proven (r45/r49,
 		// s-g3m2), so it renders directly and bypasses the
@@ -657,6 +688,25 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 		return fmt.Sprintf("%s { %s }", named.Obj().Name(), strings.Join(parts, ", ")), nil
 	case *types.Array:
 		return e.arrayLiteral(ex, u, false)
+	case *types.Slice:
+		// IO unlock: a slice literal in expression position (e.g.
+		// bytes.Contains([]byte{0, 65}, ...)) binds to a temp via
+		// the same Vec::new()+push lowering bindValue uses, then the
+		// temp is the value. Only side-effect-free elements may take
+		// this path: the binding lines run before the enclosing
+		// statement, so an element with side effects would evaluate
+		// out of Go order. Anything else stays a positioned refusal
+		// (bind the literal first).
+		for _, elt := range ex.Elts {
+			if !e.pureExpr(elt) {
+				return "", e.refuse(ex.Pos(), "bind this slice literal before using it in an expression (its elements are not side-effect-free)")
+			}
+		}
+		tmp := e.tmp()
+		if err := e.emitSliceLit(tmp, ex, true); err != nil {
+			return "", err
+		}
+		return tmp, nil
 	default:
 		return "", e.refuse(ex.Pos(), "composite literal of %T not yet supported", t.Underlying())
 	}
@@ -664,6 +714,28 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 
 func (e *emitter) call(c *ast.CallExpr) (string, error) {
 	if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+		// IO unlock: package-qualified selectors. A local variable
+		// shadowing a package name resolves to *types.Var, not
+		// *types.PkgName, so the dispatch below never fires for it.
+		if pkg, ok := sel.X.(*ast.Ident); ok {
+			if _, isPkg := e.info.Uses[pkg].(*types.PkgName); isPkg {
+				if v, handled, err := e.callIOSelector(c, pkg.Name, sel.Sel.Name); handled {
+					return v, err
+				}
+				// (T, error) calls in non-assignment position: only
+				// the `v, err := ...` lowering supports them.
+				if kind, ok := e.classifyIOCall(c); ok {
+					switch kind {
+					case ioReadFile, ioReadAllStdin, ioAtoi:
+						return "", e.refuse(c.Pos(), "%s.%s is only supported in assignment position (v, err := ...)", pkg.Name, sel.Sel.Name)
+					case ioReadDir:
+						return "", e.refuse(c.Pos(), "os.ReadDir is not yet supported in this segment (directory listing needs a DirEntry surface; Walk/WalkDir callbacks cannot be lowered: the SLA language does not pass closures as function arguments)")
+					case ioReadAll:
+						return "", e.refuse(c.Pos(), "io.ReadAll is only supported for os.Stdin in this segment")
+					}
+				}
+			}
+		}
 		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" && sel.Sel.Name == "Println" {
 			if len(c.Args) != 1 {
 				return "", e.refuse(c.Pos(), "fmt.Println with %d args not yet supported", len(c.Args))

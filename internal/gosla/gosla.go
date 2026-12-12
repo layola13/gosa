@@ -23,24 +23,36 @@ type Refusal struct {
 func (r *Refusal) Error() string { return fmt.Sprintf("%s: gosla: %s", r.Pos, r.Msg) }
 
 type emitter struct {
-	fset         *token.FileSet
-	info         *types.Info
-	sb           strings.Builder
-	ind          int
-	useVec       bool
-	useMap       bool
-	useChan      bool
-	useStr       bool            // Str surface used: emit sla_std/str.sla imports
-	usePtr       bool            // pointer surface used: emit sa_std/core/ptr/ptr.sa import (G1/G6)
-	strVars      map[string]bool // locals currently holding Str values (vs native String)
-	strTargets   map[string]bool // locals that must hold Str from their first binding (pre-scan)
-	loopContinue []string        // one entry per loop; range loops carry an increment
-	tmpSeq       int
-	sourceNames  map[string]bool // reserve source identifiers when naming temporaries
-	funcDecls    map[*types.Func]*ast.FuncDecl
-	scopes       []goScope // goroutine/channel lifetime scopes (emit_chan.go)
-	fnBase       int       // scopes index where the current function starts
-	fnRetStr     bool      // current function's single result is string-typed (declared Str)
+	fset               *token.FileSet
+	info               *types.Info
+	sb                 strings.Builder
+	ind                int
+	useVec             bool
+	useMap             bool
+	useChan            bool
+	useStr             bool            // Str surface used: emit sla_std/str.sla imports
+	usePtr             bool            // pointer surface used: emit sa_std/core/ptr/ptr.sa import (G1/G6)
+	useEnv             bool            // os/env surface used: emit sa_std/os/env.sai import (IO unlock)
+	useFs              bool            // io/file surface used: emit sa_std/io/file/fs.sai import (IO unlock)
+	useIo              bool            // io surface used: emit sa_std/io/io.sai import (IO unlock)
+	errVars            map[string]bool // locals holding a lowered (T, error) code (0 == nil)
+	inMain             bool            // current function is main (os.Exit lowers to return)
+	needArgs           bool            // emit __gosla_os_args (os.Args used)
+	needHexVal         bool            // emit __gosla_hexval (JSON \u escapes)
+	needStrContains    bool            // emit __gosla_str_contains
+	needStrIndex       bool            // emit __gosla_str_index
+	needStrToLower     bool            // emit __gosla_str_to_lower
+	needBytesContains  bool            // emit __gosla_bytes_contains
+	needBytesIndexByte bool            // emit __gosla_bytes_index_byte
+	strVars            map[string]bool // locals currently holding Str values (vs native String)
+	strTargets         map[string]bool // locals that must hold Str from their first binding (pre-scan)
+	loopContinue       []string        // one entry per loop; range loops carry an increment
+	tmpSeq             int
+	sourceNames        map[string]bool // reserve source identifiers when naming temporaries
+	funcDecls          map[*types.Func]*ast.FuncDecl
+	scopes             []goScope // goroutine/channel lifetime scopes (emit_chan.go)
+	fnBase             int       // scopes index where the current function starts
+	fnRetStr           bool      // current function's single result is string-typed (declared Str)
 
 	needScopedChanMem bool // explicit slot-cleanup dependency under a bare block
 	bareBlockDepth    int  // SLA's macro-import inference does not walk bare blocks
@@ -104,7 +116,10 @@ func Transpile(path string) (string, error) {
 		}
 		return true
 	})
-	if err := e.refuseInterfaces(); err != nil {
+	if err := e.refuseInterfaces(file); err != nil {
+		return "", err
+	}
+	if err := e.checkHelperNameCollisions(); err != nil {
 		return "", err
 	}
 	for _, decl := range file.Decls {
@@ -121,7 +136,25 @@ func Transpile(path string) (string, error) {
 			return "", e.refuse(decl.Pos(), "unsupported declaration %T", decl)
 		}
 	}
+	// Synthesised IO helpers go after the user's functions (forward
+	// references are proven: raw probe r7 calls a helper defined after
+	// main). Their flags are set during emit, so they are known here.
+	e.emitHelpers()
 	hdr := "@import \"sa_std/io/print.sai\"\n@import \"sa_std/fmt.sai\"\n"
+	if e.useEnv {
+		hdr += "@import \"sa_std/os/env.sai\"\n"
+	}
+	if e.useFs {
+		hdr += "@import \"sa_std/io/file/fs.sai\"\n"
+		// Matching the Result<u64, i32> from sa_fs_read_file inside a
+		// loop makes the .sla compiler emit RESULT_NEW_OK/ERR macro
+		// expansions; without this import the build fails with
+		// UndefinedMacro (r11 loop probe). Harmless when unused.
+		hdr += "@import \"sa_std/core/result/result.sa\"\n"
+	}
+	if e.useIo {
+		hdr += "@import \"sa_std/io/io.sai\"\n"
+	}
 	if e.useStr {
 		// str.sla itself imports sa_std/string.sa, but the STR_PTR/STR_LEN
 		// macros must also be in scope here (the canary imports both).
@@ -153,7 +186,10 @@ func Transpile(path string) (string, error) {
 // lowering. sla_std currently has no dynamic-value surface, so every
 // interface-typed position is a loud refusal naming the missing surface
 // (registered as LANG-CANDIDATE-SLA-STD-DYN).
-func (e *emitter) refuseInterfaces() error {
+func (e *emitter) refuseInterfaces(file *ast.File) error {
+	// Error results of recognised (T, error) calls lower to an i32 code
+	// (IO unlock), never a dynamic value: exempt those idents.
+	exempt := e.ioErrObjects(file)
 	var first ast.Expr
 	for expr, tv := range e.info.Types {
 		if tv.Type == nil {
@@ -161,6 +197,14 @@ func (e *emitter) refuseInterfaces() error {
 		}
 		if _, isIface := tv.Type.Underlying().(*types.Interface); !isIface {
 			continue
+		}
+		if id, ok := expr.(*ast.Ident); ok {
+			if obj := e.info.Uses[id]; obj != nil && exempt[obj] {
+				continue
+			}
+			if obj := e.info.Defs[id]; obj != nil && exempt[obj] {
+				continue
+			}
 		}
 		if first == nil || expr.Pos() < first.Pos() {
 			first = expr
@@ -438,6 +482,9 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 	// in one function never leaks into the next.
 	e.strVars = map[string]bool{}
 	e.strTargets = map[string]bool{}
+	// Error-code bookkeeping is per-function too, as is the main flag.
+	e.errVars = map[string]bool{}
+	e.inMain = name == "main"
 	var params []string
 	if fn.Type.Params != nil {
 		for _, field := range fn.Type.Params.List {
@@ -498,7 +545,7 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 	}
 	e.popScopeEmitCleanup()
 	e.fnRetStr = prevRetStr
-	if isMain {
+	if isMain && (fn.Body == nil || !e.stmtEndsWithReturn(fn.Body)) {
 		e.line("return 0;")
 	}
 	e.ind--
@@ -527,6 +574,16 @@ func (e *emitter) block(b *ast.BlockStmt, scoped bool) error {
 	for _, s := range b.List {
 		if err := e.stmt(s); err != nil {
 			return err
+		}
+		// IO unlock: statements after an unconditional return (or an
+		// os.Exit, which lowers to one) in the same block are dead.
+		// Emitting them starts a basic block with no terminator and
+		// the .sa codegen rejects it (FallthroughForbidden, r9
+		// dead-code probe), so they are not emitted. Dropping dead
+		// code preserves Go semantics in the admitted subset (no
+		// defer/goto can reach it).
+		if e.stmtEndsWithReturn(s) {
+			break
 		}
 	}
 	if scoped {
