@@ -5,7 +5,12 @@
 // Errors and the binary-match message go to stderr. Recursion is an
 // explicit stack over os.ReadDir (filepath.Walk callbacks cannot be
 // lowered). The scan is a strings.Index (Horspool) loop over the
-// whole text; -i lowercases the text once with strings.ToLower.
+// whole text, jumping past each matched line end; -i lowercases
+// the text once with strings.ToLower. Binary detection is
+// bytes.IndexByte over the retained []byte (49743 profiling:
+// strings.Contains NUL scan 18MB/s vs bytes.IndexByte 180MB/s;
+// ReadFile/ToLower/str_concat costs are emitter-surface, recorded
+// in RESULT-SAGREP-GSA-170.md).
 // Remaining gaps (recorded in RESULT-SAGREP-GSA-170.md): empty argv
 // elements are dropped by the sci args surface; in-tree file
 // symlinks are searched and listed (grep -r / rg --files skip
@@ -19,6 +24,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -59,16 +65,22 @@ func readDirOK(p string) bool {
 // scanSource searches one source, prints matching lines (unless
 // -c/-l/binary), returns the matching-line count, negated when
 // the source is binary with a match (caller prints the binary
-// message; nested conditional consumption of a name parameter
-// trips the SA checker with UseAfterMove). text is the original content (printed),
-// hay the search text (lowercased copy under -i, else == text).
-func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool) int {
+// message). text is the original content (printed), hay the
+// search text (lowercased copy under -i, else == text). binary
+// is precomputed by the caller with bytes.IndexByte over the
+// retained []byte (only when !flagC && !flagL; []byte helper
+// parameters are not supported). The scan jumps pos past each
+// matched line end, so same-line matches are deduped by
+// construction; line end is found with strings.Index("\n")
+// instead of a byte walk (49743 profiling: walks +3.18s/100MB
+// high, Index-call overhead ~3.6us). A needle containing a
+// newline byte is not given GNU grep's multi-pattern semantics.
+func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
 	count := 0
 	matchStarts := []int{}
 	matchEnds := []int{}
 	matchLns := []int{}
 	pos := 0
-	lastEnd := -1
 	ln := 1
 	lnPos := 0
 	for {
@@ -77,10 +89,19 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 			break
 		}
 		m := pos + rel
-		if m >= lastEnd {
-			// Single-condition loops: && is eager in the
-			// lowering, so hay[start-1] / hay[end] must not
-			// be evaluated out of range.
+		count = count + 1
+		if flagL || binary {
+			break
+		}
+		nl := strings.Index(hay[m:], "\n")
+		end := len(hay)
+		if nl >= 0 {
+			end = m + nl
+		}
+		if !flagC {
+			// Single-condition loop: && is eager in the
+			// lowering, so hay[start-1] must not be
+			// evaluated out of range.
 			start := m
 			for start > 0 {
 				if hay[start-1] == 10 {
@@ -88,43 +109,22 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 				}
 				start = start - 1
 			}
-			end := m
-			for end < len(hay) {
-				if hay[end] == 10 {
-					break
-				}
-				end = end + 1
-			}
-			count = count + 1
-			if !flagC && !flagL {
-				if flagN {
-					for lnPos < start {
-						if hay[lnPos] == 10 {
-							ln = ln + 1
-						}
-						lnPos = lnPos + 1
+			if flagN {
+				for lnPos < start {
+					if hay[lnPos] == 10 {
+						ln = ln + 1
 					}
-					matchLns = append(matchLns, ln)
+					lnPos = lnPos + 1
 				}
-				matchStarts = append(matchStarts, start)
-				matchEnds = append(matchEnds, end)
+				matchLns = append(matchLns, ln)
 			}
-			lastEnd = end
-			if flagL {
-				break
-			}
+			matchStarts = append(matchStarts, start)
+			matchEnds = append(matchEnds, end)
 		}
-		pos = m + 1
-	}
-	// Nested if: && is eager, and the NUL scan must not run
-	// for -c/-l/no-match. The "\x00" literal does not lower to
-	// a NUL byte; construct the needle at runtime.
-	binary := false
-	if count > 0 && !flagC && !flagL {
-		binary = strings.Contains(hay, string([]byte{0}))
-	}
-	if binary {
-		matchStarts = []int{}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
 	}
 	mi := 0
 	for mi < len(matchStarts) {
@@ -143,7 +143,7 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 		}
 		mi = mi + 1
 	}
-	if binary {
+	if binary && count > 0 {
 		return -count
 	}
 	return count
@@ -216,10 +216,12 @@ func main() {
 			needle = strings.ToLower(needle)
 		}
 	}
+	needBinary := !flagC && !flagL
 	// Gather sources first so the scan exists once. names[k] is the
 	// display name ("" for implicit stdin), texts[k] the content.
 	names := []string{}
 	texts := []string{}
+	binaries := []bool{}
 	hadError := false
 	stdinDone := false
 	// Directory stack for -r / --files expansion. Slice
@@ -256,6 +258,11 @@ func main() {
 					} else {
 						names = append(names, root)
 						texts = append(texts, string(data))
+						bin := false
+						if needBinary {
+							bin = bytes.IndexByte(data, 0) >= 0
+						}
+						binaries = append(binaries, bin)
 					}
 				}
 				fi = fi + 1
@@ -270,25 +277,25 @@ func main() {
 				errPath(dir, "Permission denied")
 				hadError = true
 			} else {
+				// Hoist the path prefix: one concat per
+				// entry instead of nested concat (49743
+				// profiling: nested str_concat ~172us/op,
+				// single ~44us/op on locals). Strip one
+				// trailing slash from roots like
+				// "link-root/". Root "." yields "./name".
+				prefix := dir + "/"
+				if len(dir) > 1 {
+					if dir[len(dir)-1] == 47 {
+						prefix = dir[:len(dir)-1] + "/"
+					}
+				}
+				if dir == "/" {
+					prefix = "/"
+				}
 				subdirs := []string{}
 				ei := 0
 				for ei < len(entries) {
-					// Join with a single slash; strip one
-					// trailing slash from roots like
-					// "link-root/". Root "." yields "./name".
-					// Index the stack slot fresh: referencing
-					// the outer `dir` binding inside this loop
-					// is a LoopConditionalConsume refusal.
-					base := stack[stackTop]
-					if len(base) > 1 {
-						if base[len(base)-1] == 47 {
-							base = base[:len(base)-1]
-						}
-					}
-					path := base + "/" + entries[ei].Name()
-					if base == "/" {
-						path = "/" + entries[ei].Name()
-					}
+					path := prefix + entries[ei].Name()
 					if entries[ei].IsDir() {
 						subdirs = append(subdirs, path)
 					} else if flagFiles {
@@ -310,6 +317,11 @@ func main() {
 						if ferr == nil {
 							names = append(names, path)
 							texts = append(texts, string(data))
+							bin := false
+							if needBinary {
+								bin = bytes.IndexByte(data, 0) >= 0
+							}
+							binaries = append(binaries, bin)
 						}
 						// ReadFile failure in recursion:
 						// broken/dir symlink or unreadable
@@ -344,6 +356,11 @@ func main() {
 		}
 		names = append(names, "")
 		texts = append(texts, string(data))
+		bin := false
+		if needBinary {
+			bin = bytes.IndexByte(data, 0) >= 0
+		}
+		binaries = append(binaries, bin)
 	} else {
 		fi := 0
 		for fi < len(fileIdxs) {
@@ -352,6 +369,7 @@ func main() {
 				if stdinDone {
 					names = append(names, "(standard input)")
 					texts = append(texts, "")
+					binaries = append(binaries, false)
 				} else {
 					data, err := io.ReadAll(os.Stdin)
 					if err != nil {
@@ -360,6 +378,11 @@ func main() {
 					stdinDone = true
 					names = append(names, "(standard input)")
 					texts = append(texts, string(data))
+					bin := false
+					if needBinary {
+						bin = bytes.IndexByte(data, 0) >= 0
+					}
+					binaries = append(binaries, bin)
 				}
 			} else {
 				kind := statKind(name)
@@ -381,6 +404,11 @@ func main() {
 					} else {
 						names = append(names, name)
 						texts = append(texts, string(data))
+						bin := false
+						if needBinary {
+							bin = bytes.IndexByte(data, 0) >= 0
+						}
+						binaries = append(binaries, bin)
 					}
 				}
 			}
@@ -395,7 +423,7 @@ func main() {
 		if flagI {
 			hay = strings.ToLower(texts[si])
 		}
-		r := scanSource(texts[si], hay, needle, names[si], multi, flagN, flagC, flagL)
+		r := scanSource(texts[si], hay, needle, names[si], multi, flagN, flagC, flagL, binaries[si])
 		count := r
 		if r < 0 {
 			count = -r

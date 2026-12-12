@@ -299,3 +299,104 @@ ReadFile ~18MB/s、Index 扫描、NUL 单字节扫描、逐行打印、
   （verify.py 自生成 100MB + sci src 只读共用），未复制语料
   入仓；交卷后清本线缓存、二进制与语料副本，保留
   源码/探针/日志/RESULT。
+
+## 49743 segment — scan-core profiling + speedup (2026-12-12)
+
+Assignment: Muse DM 49743 (profile hotspots, speed up scan core);
+emitter scope extended by Muse DM 49811 (all four emitter
+bottlenecks in sequence this segment). main.go sha256
+a8627dfd…; binary sagrep-v5 sha256 2e36990e… (gosla at gosa main
+4af9fc56, sa 0.1.11-优化-dd853f20, SLA_STD_DIR pinned complete
+sla_std parent).
+
+### Bottleneck profile (probes, box load 5.7–11, medians)
+
+Pure costs per 100MB: ReadFile 5.47s (18MB/s; lowering copied
+byte-by-byte via str_byte_at push; stdin ReadAll same file
+0.64s); strings.Index absent/low 1.55s (65MB/s Horspool), high
+3.57s (625k calls, ~3.6µs/call skip-table rebuild); line-bound
+byte walks +3.18s; NUL strings.Contains 5.51s (18MB/s) vs
+bytes.Contains 1.13s vs bytes.IndexByte 0.55s (180MB/s);
+strings.ToLower 6.20s (16MB/s); manual byte loop 14.5MB/s
+(custom Horspool / -i folding not viable); print WriteString
++1.86s/625k lines, Printf prefix +2.4s over that, []byte-append
+batching worse, string-concat accumulation refused
+(LoopConditionalConsume). Traversal: 5000-file recursion alone
+13.5ms, per-file nested path concat 3.13s (str_concat ~44µs/op
+single, ~172µs/op nested), ReadFile all +2.4s; sci --files
+765ms of which ReadFile probe ~580ms (os.Open/os.Chdir unwired,
+no cheap existence test). Unwired surfaces probed: bytes.Index,
+bytes.ToLower, strings.Split, strings.LastIndex, fmt.Sprintf,
+[]byte helper parameters, os.Open/File.Read/os.Chdir.
+
+### Speedups applied
+
+main.go layer: binary detection precomputed with
+bytes.IndexByte over the retained []byte (only when !-c && !-l;
+binary sources break after first match); scan jumps pos past
+each matched line end, line end via strings.Index("\n"),
+walk-back start only when printing, -l breaks on first hit;
+traversal hoists the path prefix (one concat per entry).
+
+Emitter layer (landed gosa main
+4af9fc56eab43a2df7c64ac89f7efb0136d43db9, base d7e9d40b, ahead
+1/behind 0, 4 files +217/−41): ① ReadFile and ReadDir name copy
+bulk-append via sa_vec_u8_extend_packed (229ms/100MB vs 5469ms);
+② ToLower bulk-copy + in-place Vec-index lowering (~0.55s/100MB
+vs 6.20s); ③ Index/Contains skip tables as [u64; 256] array
+repeat-init (Index loop 3118ms vs 3965ms at 625k calls);
+④ string + chains of 3+ operands flatten to
+__gosla_str_concatN bulk-extend builds (cap 16; ~40µs/op vs
+~172µs/op nested). stdin chunk copy stays a push loop
+(array-element address is a capability argument extend_packed
+rejects; stdin already ~155MB/s). Regression:
+TestScanOptOracle 9 cases; warehouse probes a11-01…08 PASS
+(a11-07 caught a 17-arity helper bug, fixed); full sweep 133
+PASS/REFUSED-OK, 0 FAIL; harness six green (demos, plain go
+test, targeted native, diff_gate unit/chain/gate, native full
+995.497s). RESULT-GOSLA-SCANOPT-170.md has the emitter record.
+
+### Verify (no regression)
+
+43/44 PASS, same enumeration (probe 25/26 + probe2 13/13 +
+probe3 sci 5/5; stdout+stderr+exit vs GNU grep -F). Sole FAIL
+S1 empty argv (sci args surface), unchanged.
+
+### 8-grid rerun (verify.py bench --repeats 15, same corpora)
+
+grep 3.11, rg 14.1.0, load before (12.02, 11.71, 11.51) after
+(8.07, 9.20, 10.26); bench log sha256 cebca74e…. Heavy-run gate
+deviation: available memory 2–3G < 6G through harness and bench
+(box load 8–15); recorded, not claimed as met.
+
+| Corpus | 49743 ms | ×rg | 49605 ms | ×rg |
+|---|---:|---:|---:|---:|
+| 100 MB low | 3109.781 | 79.59× | 13674.498 | 295.04× |
+| 100 MB high | 7909.113 | 46.78× | 20730.767 | 126.54× |
+| 100 MB high / -c | 5624.616 | 74.10× | 13349.132 | 168.89× |
+| 100 MB high / -i | 8319.662 | 37.39× | 26184.647 | 121.33× |
+| sci src / -r | 560.452 | 37.61× | 1491.951 | 116.08× |
+| 5000 small files / -r | 5010.346 | 178.65× | 8161.985 | 344.52× |
+| sci src / -l | 266.043 | 23.74× | 877.596 | 60.25× |
+| sci src / --files | 119.761 | 18.46× | 1018.843 | 65.79× |
+
+All eight cells improved in ms and ×rg. 5000-file cell remains
+the worst ratio (~1ms/file: path concat, ReadFile syscall,
+gather appends, scan; per-file header-binding cost in large
+main functions was measured at ~0.1ms/op in situ but not
+isolated in SLA probes — named residual).
+
+### Residuals (named, not worked around)
+
+- S1 empty argv (sci sa_env_args_json drops empty strings).
+- In-tree file symlinks searched/listed; unreadable in-tree
+  files skipped silently (no Readlink surface).
+- -i ASCII assumption; needle containing newline has no GNU
+  multi-pattern semantics.
+- Single str_concat still ~44µs/op (alloc/free); string
+  element/header binding ~0.1ms/op inside the large traversal
+  main, mechanism not isolated.
+- Emitter surfaces still missing: os.Open/File.Read partial
+  reads, os.Chdir, bytes.Index/ToLower, strings.Split/
+  LastIndex/IndexByte/Count/Join, fmt.Sprintf, []byte(string),
+  []byte helper parameters.
