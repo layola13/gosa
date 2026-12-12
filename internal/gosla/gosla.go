@@ -36,6 +36,7 @@ type emitter struct {
 	useFs              bool            // io/file surface used: emit sa_std/io/file/fs.sai import (IO unlock)
 	useIo              bool            // io surface used: emit sa_std/io/io.sai import (IO unlock)
 	useStringSai       bool            // string surface used: emit sa_std/string/string/string.sai import (Contains unlock)
+	useVecPacked       bool            // bulk Vec<u8> append used: emit sa_std/vec_packed.sla import (scan-opt 49743)
 	needDirEntry       bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
 	needFileInfo       bool            // synthesised __gosla_file_info struct used (Stat unlock)
 	errVars            map[string]bool // locals holding a lowered (T, error) code (0 == nil)
@@ -50,6 +51,7 @@ type emitter struct {
 	needStrLess        bool            // emit __gosla_str_less
 	needPathBase       bool            // emit __gosla_path_base
 	needI64Str         bool            // emit __gosla_i64_str
+	needConcat         map[int]bool    // emit __gosla_str_concatN for flattened + chains (scan-opt 49743)
 	strVars            map[string]bool // locals currently holding Str values (vs native String)
 	strTargets         map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue       []string        // one entry per loop; range loops carry an increment
@@ -183,6 +185,9 @@ func Transpile(path string) (string, error) {
 	}
 	if e.useVec {
 		hdr += "@import \"sa_std/vec.sa\"\n"
+	}
+	if e.useVecPacked {
+		hdr += "@import \"sa_std/vec_packed.sla\"\n"
 	}
 	if e.useMap {
 		hdr += "@import \"sa_std/hashmap.sa\"\n@import \"sa_std/core/option.sa\"\n"

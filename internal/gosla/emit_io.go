@@ -446,12 +446,15 @@ func (e *emitter) bindStrTemp(x ast.Expr) (string, error) {
 }
 
 // emitReadFile lowers `b, err := os.ReadFile(path)`:
-// sa_fs_read_file -> Result<u64, i32>; on Ok, the buffer bytes are copied
-// into a Vec<u8> via str_byte_at (raw u8 load); on Err the code is kept
-// and b stays empty.
+// sa_fs_read_file -> Result<u64, i32>; on Ok, the buffer bytes are
+// bulk-appended into a Vec<u8> with sa_vec_u8_extend_packed
+// (scan-opt 49743: the old str_byte_at push loop ran ~18MB/s,
+// 5.47s/100MB; bulk copy measures 0.23s/100MB); on Err the code is
+// kept and b stays empty.
 func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
 	e.useFs = true
 	e.useStr = true
+	e.useVecPacked = true
 	ptr, length, err := e.ioPathStr(c.Args[0])
 	if err != nil {
 		return err
@@ -468,16 +471,7 @@ func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName, err
 	e.line("let %s: u64 = sa_fs_read_buffer_len(%s);", blen, h)
 	bptr := e.tmp()
 	e.line("let %s = sa_fs_read_buffer_data(%s);", bptr, h)
-	bstr := e.tmp()
-	e.line("let %s: Str = Str { ptr: %s as u64, len: %s };", bstr, bptr, blen)
-	ctr := e.tmp()
-	e.line("let %s: u64 = 0;", ctr)
-	e.line("while %s < %s {", ctr, blen)
-	e.ind++
-	e.line("%s.push(str_byte_at(%s, %s));", valName, bstr, ctr)
-	e.line("%s = %s + 1;", ctr, ctr)
-	e.ind--
-	e.line("}")
+	e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", valName, valName, bptr, blen)
 	e.ind--
 	e.line("},")
 	et := e.tmp()
@@ -517,6 +511,9 @@ func (e *emitter) emitReadAllStdin(st *ast.AssignStmt, c *ast.CallExpr, valName,
 	e.line("break;")
 	e.ind--
 	e.line("};")
+	// Chunk copy stays a push loop: array-element address is a
+	// capability argument extend_packed rejects, and stdin
+	// already measures ~155MB/s (scan-opt 49743).
 	ctr := e.tmp()
 	e.line("let %s: u64 = 0;", ctr)
 	e.line("while %s < %s {", ctr, n)
@@ -634,6 +631,7 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.useFs = true
 	e.useStr = true
 	e.useVec = true
+	e.useVecPacked = true
 	e.needDirEntry = true
 	ptr, length, err := e.ioPathStr(c.Args[0])
 	if err != nil {
@@ -663,18 +661,9 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.line("let %s: u64 = sa_fs_dir_entry_name_len(%s);", nl, eh)
 	kind := e.tmp()
 	e.line("let %s: u32 = sa_fs_dir_entry_kind(%s);", kind, eh)
-	raw := e.tmp()
-	e.line("let %s: Str = Str { ptr: %s as u64, len: %s };", raw, np, nl)
 	buf := e.tmp()
 	e.line("let %s: Vec<u8> = Vec::new();", buf)
-	ctr := e.tmp()
-	e.line("let %s: u64 = 0;", ctr)
-	e.line("while %s < %s {", ctr, nl)
-	e.ind++
-	e.line("%s.push(str_byte_at(%s, %s));", buf, raw, ctr)
-	e.line("%s = %s + 1;", ctr, ctr)
-	e.ind--
-	e.line("}")
+	e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", buf, buf, np, nl)
 	e.line("%s.push(__gosla_dir_entry { name: str_from_bytes_v(%s), is_dir: %s == 2, kind: %s as i64 });", valName, buf, kind, kind)
 	fr := e.tmp()
 	e.line("let %s: i32 = sa_fs_dir_entry_free(%s);", fr, eh)
@@ -1109,6 +1098,7 @@ func (e *emitter) emitHelpers() {
 	if e.needStrToLower {
 		e.useStr = true
 		e.useVec = true
+		e.useVecPacked = true
 		e.sb.WriteString(helperStrToLower)
 	}
 	if e.needBytesContains {
@@ -1132,6 +1122,36 @@ func (e *emitter) emitHelpers() {
 		e.useVec = true
 		e.sb.WriteString(helperI64Str)
 	}
+	for n := 3; n <= 16; n++ {
+		if e.needConcat[n] {
+			e.useStr = true
+			e.useVec = true
+			e.useVecPacked = true
+			e.sb.WriteString(strConcatHelper(n))
+		}
+	}
+}
+
+// strConcatHelper renders __gosla_str_concatN for flattened string
+// + chains (scan-opt 49743: nested str_concat costs ~172us/op for
+// a 3-chain at 5000 reps vs ~40us/op for one bulk-extend build;
+// single concat stays on str_concat). Arity is capped at 16 by
+// the call site; longer chains nest helpers.
+func strConcatHelper(n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nfn __gosla_str_concat%d(", n)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "s%d: Str", i)
+	}
+	b.WriteString(") -> Str {\n    let buf: Vec<u8> = Vec::new();\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "    buf = sa_vec_u8_extend_packed(buf, STR_PTR(s%d) as ptr, str_len(s%d));\n", i, i)
+	}
+	b.WriteString("    return str_from_bytes_v(buf);\n}\n")
+	return b.String()
 }
 
 const helperHexVal = `
@@ -1271,12 +1291,7 @@ fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
         let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), 1, 0);
         return r as i64;
     };
-    let skip: Vec<u64> = Vec::new();
-    let i: u64 = 0;
-    while i < 256 {
-        skip.push(nn);
-        i = i + 1;
-    }
+    let skip: [u64; 256] = [nn; 256];
     let j: u64 = 0;
     while j + 1 < nn {
         skip[str_byte_at(needle, j) as u64] = nn - 1 - j;
@@ -1308,17 +1323,19 @@ fn __gosla_str_contains(hay: Str, needle: Str) -> bool {
 }
 `
 
+// Scan-opt 49743: bulk-copy then lower in place over Vec indexing
+// (the str_byte_at push loop ran ~16MB/s, 6.20s/100MB; this shape
+// measures ~0.55s/100MB). ASCII-only lowering, as before.
 const helperStrToLower = `
 fn __gosla_str_to_lower(s: Str) -> Str {
-    let n: u64 = str_len(s);
     let out: Vec<u8> = Vec::new();
-    let i: u64 = 0;
+    out = sa_vec_u8_extend_packed(out, STR_PTR(s) as ptr, str_len(s));
+    let n = len(out);
+    let i = 0;
     while i < n {
-        let b = str_byte_at(s, i);
+        let b = out[i];
         if b >= 65 && b <= 90 {
-            out.push(b + 32);
-        } else {
-            out.push(b);
+            out[i] = b + 32;
         };
         i = i + 1;
     }
@@ -1336,12 +1353,7 @@ fn __gosla_bytes_contains(hay: Vec<u8>, needle: Vec<u8>) -> bool {
     if nn > hn {
         return false;
     };
-    let skip: Vec<u64> = Vec::new();
-    let i: u64 = 0;
-    while i < 256 {
-        skip.push(nn as u64);
-        i = i + 1;
-    }
+    let skip: [u64; 256] = [nn as u64; 256];
     let j = 0;
     while j + 1 < nn {
         skip[needle[j] as u64] = (nn - 1 - j) as u64;

@@ -104,7 +104,37 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		// string concatenation: emit a str_concat call on the Str
 		// surface (str.sla, landed sa_plugin_sla 433288cc). Both
 		// operands are converted at the call site; the result is Str.
+		// Scan-opt 49743: left-nested chains of 3+ operands flatten
+		// into one __gosla_str_concatN bulk-extend build (nested
+		// str_concat measured ~172us/op vs ~40us/op flattened at
+		// 5000 reps); arity capped at 16, longer chains nest.
 		if ex.Op == token.ADD && (e.isString(e.info.TypeOf(ex.X)) || e.isString(e.info.TypeOf(ex.Y))) {
+			ops := []ast.Expr{}
+			cur := ast.Expr(ex)
+			for len(ops) < 15 {
+				be, ok := cur.(*ast.BinaryExpr)
+				if !ok || be.Op != token.ADD || !e.isString(e.info.TypeOf(be)) {
+					break
+				}
+				ops = append([]ast.Expr{be.Y}, ops...)
+				cur = be.X
+			}
+			ops = append([]ast.Expr{cur}, ops...)
+			if len(ops) >= 3 {
+				parts := make([]string, len(ops))
+				for i, op := range ops {
+					p, err := e.strExpr(op)
+					if err != nil {
+						return "", err
+					}
+					parts[i] = p
+				}
+				if e.needConcat == nil {
+					e.needConcat = map[int]bool{}
+				}
+				e.needConcat[len(ops)] = true
+				return fmt.Sprintf("__gosla_str_concat%d(%s)", len(ops), strings.Join(parts, ", ")), nil
+			}
 			l, err := e.strExpr(ex.X)
 			if err != nil {
 				return "", err
