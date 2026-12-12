@@ -45,6 +45,8 @@ type emitter struct {
 	needHexVal         bool            // emit __gosla_hexval (JSON \u escapes)
 	needStrContains    bool            // emit __gosla_str_contains
 	needStrIndex       bool            // emit __gosla_str_index
+	needStrIndexFrom   bool            // emit __gosla_str_index_from (Index(hay[pos:], n), low-wall 50710)
+	needStrFromBytes   bool            // emit __gosla_str_from_bytes (string([]byte) bulk, low-wall 50710)
 	needStrToLower     bool            // emit __gosla_str_to_lower
 	needBytesContains  bool            // emit __gosla_bytes_contains
 	needBytesIndexByte bool            // emit __gosla_bytes_index_byte
@@ -495,6 +497,25 @@ func (e *emitter) lenText(x ast.Expr) (string, error) {
 	return "len(" + v + ")", nil
 }
 
+// slaStringLiteralOK reports whether a rendered string literal
+// uses only escapes SLA shares with Go (\n \r \t \\ \" \').
+// \xNN, \uNNNN, \UNNNNNNNN and octal escapes mistranslate in SLA
+// literals (50710 probes: "\x00" len 3, "\xff" InvalidUtf8).
+func slaStringLiteralOK(lit string) bool {
+	for i := 0; i+1 < len(lit); i++ {
+		if lit[i] != '\\' {
+			continue
+		}
+		switch lit[i+1] {
+		case 'n', 'r', 't', '\\', '"', '\'':
+			i++
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // constLiteral folds a *types.Const reference to its SLA literal text.
 func constLiteral(obj types.Object) (string, bool) {
 	c, ok := obj.(*types.Const)
@@ -508,7 +529,11 @@ func constLiteral(obj types.Object) (string, bool) {
 	case constant.Bool:
 		return fmt.Sprintf("%v", constant.BoolVal(v)), true
 	case constant.String:
-		return fmt.Sprintf("%q", constant.StringVal(v)), true
+		lit := fmt.Sprintf("%q", constant.StringVal(v))
+		if !slaStringLiteralOK(lit) {
+			return "", false
+		}
+		return lit, true
 	}
 	return "", false
 }

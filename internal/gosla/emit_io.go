@@ -148,6 +148,36 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		if len(c.Args) != 2 {
 			return "", true, e.refuse(c.Pos(), "%s.%s needs 2 args", pkg, name)
 		}
+		// Low-wall 50710: Index(hay[pos:], needle) with a simple
+		// pos (ident/literal, no side effects to reorder) lowers
+		// to __gosla_str_index_from, passing pos as the runtime
+		// sa_string_index_of `from` offset instead of materialising
+		// str_slice(hay, pos, len) per call. Chunked-scan probes
+		// showed the slice-pos shape ~2x the chunk shape on the
+		// low cell. Result stays relative to pos, as in Go.
+		if se, ok := c.Args[0].(*ast.SliceExpr); ok && se.High == nil && se.Low != nil && !se.Slice3 {
+			switch se.Low.(type) {
+			case *ast.Ident, *ast.BasicLit:
+				a, err := e.strExpr(se.X)
+				if err != nil {
+					return "", true, err
+				}
+				b, err := e.strExpr(c.Args[1])
+				if err != nil {
+					return "", true, err
+				}
+				from, err := e.expr(se.Low)
+				if err != nil {
+					return "", true, err
+				}
+				e.needStrIndexFrom = true
+				e.useStringSai = true
+				if name == "Contains" {
+					return fmt.Sprintf("__gosla_str_index_from(%s, %s, %s) >= 0", a, b, from), true, nil
+				}
+				return fmt.Sprintf("__gosla_str_index_from(%s, %s, %s)", a, b, from), true, nil
+			}
+		}
 		a, err := e.strExpr(c.Args[0])
 		if err != nil {
 			return "", true, err
@@ -1093,6 +1123,17 @@ func (e *emitter) emitHelpers() {
 		e.useVec = true
 		e.sb.WriteString(helperStrIndex)
 	}
+	if e.needStrIndexFrom {
+		e.useStr = true
+		e.useVec = true
+		e.sb.WriteString(helperStrIndexFrom)
+	}
+	if e.needStrFromBytes {
+		e.useStr = true
+		e.useVec = true
+		e.useVecPacked = true
+		e.sb.WriteString(helperStrFromBytes)
+	}
 	if e.needStrContains {
 		e.sb.WriteString(helperStrContains)
 	}
@@ -1304,6 +1345,45 @@ fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
 const helperStrContains = `
 fn __gosla_str_contains(hay: Str, needle: Str) -> bool {
     return __gosla_str_index(hay, needle) >= 0;
+}
+`
+
+// Low-wall 50710: Index(hay[from:], needle) without materialising
+// the slice; sa_string_index_of already takes a `from` offset.
+// Returns the Go-relative index (absolute - from), -1 when absent.
+// from > len(hay) panics in Go slice evaluation; here it returns
+// -1 (only reachable on a program that would panic in Go).
+const helperStrIndexFrom = `
+fn __gosla_str_index_from(hay: Str, needle: Str, from: i64) -> i64 {
+    let hn: u64 = str_len(hay);
+    let nn: u64 = str_len(needle);
+    if from < 0 {
+        return -1;
+    };
+    if from as u64 > hn {
+        return -1;
+    };
+    if nn == 0 {
+        return 0;
+    };
+    if nn > hn {
+        return -1;
+    };
+    let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64);
+    if r < 0 {
+        return -1;
+    };
+    return r as i64 - from;
+}
+`
+
+// Low-wall 50710: string([]byte) via one bulk packed extend into a
+// fresh Vec<u8>, then str_from_bytes_v over the packed buffer.
+const helperStrFromBytes = `
+fn __gosla_str_from_bytes(data: Vec<u8>) -> Str {
+    let buf: Vec<u8> = Vec::new();
+    buf = sa_vec_u8_extend_from_vec(buf, &data, 0, len(data) as u64);
+    return str_from_bytes_v(buf);
 }
 `
 

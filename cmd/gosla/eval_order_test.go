@@ -1590,7 +1590,25 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			name:   "index_loop_scan",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"ab needle cd needle ef\"; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], \"needle\"); if rel < 0 { break }; n = n + 1; pos = pos + rel + 6 }; fmt.Println(n); fmt.Println(pos) }\n",
 			wantInSLA: []string{
-				"__gosla_str_index(",
+				"__gosla_str_index_from(Str",
+				"fn __gosla_str_index_from",
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64)",
+			},
+		},
+		{
+			name:   "index_from_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"hello hello\"; fmt.Println(strings.Index(hay[3:], \"lo\")); fmt.Println(strings.Index(hay[6:], \"hello\")); fmt.Println(strings.Index(hay[11:], \"x\")); fmt.Println(strings.Index(hay[11:], \"\")); fmt.Println(strings.Contains(hay[6:], \"hello\")); fmt.Println(strings.Contains(hay[7:], \"hello\")) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index_from(Str",
+			},
+		},
+		{
+			name:   "string_bytes_bulk",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { b := []byte{104, 105, 0, 33}; fmt.Println(len(string(b))); fmt.Println(strings.Index(string(b), string([]byte{0}))) }\n",
+			wantInSLA: []string{
+				"__gosla_str_from_bytes(",
+				"fn __gosla_str_from_bytes",
+				"sa_vec_u8_extend_from_vec(buf, &data, 0, len(data) as u64)",
 			},
 		},
 	}

@@ -13,7 +13,16 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	switch ex := x.(type) {
 	case *ast.BasicLit:
 		switch ex.Kind {
-		case token.INT, token.STRING:
+		case token.INT:
+			return ex.Value, nil
+		case token.STRING:
+			// Low-wall 50710: SLA string literals do not share
+			// Go's \xNN/\uNNNN/octal escapes ("\x00" measured
+			// len 3, "\xff" InvalidUtf8); emitting them verbatim
+			// silently mistranslates. Refuse loudly instead.
+			if !slaStringLiteralOK(ex.Value) {
+				return "", e.refuse(x.Pos(), "string literal escape not supported in SLA literal (\\x, \\u, \\U and octal escapes mistranslate; build the bytes with string([]byte{...}))")
+			}
 			return ex.Value, nil
 		case token.CHAR:
 			// Rune literal: fold to its code point (Go rune literal).
@@ -949,7 +958,8 @@ func (e *emitter) stringConv(x ast.Expr, pos token.Pos) (string, error) {
 				return "", err
 			}
 			e.useStr = true
-			return fmt.Sprintf("str_from_bytes_v(%s)", v), nil
+			e.needStrFromBytes = true
+			return fmt.Sprintf("__gosla_str_from_bytes(%s)", v), nil
 		}
 		return "", e.refuse(pos, "string(%s) conversion not yet supported (I3: only []byte)", at)
 	case *types.Basic:
