@@ -616,3 +616,45 @@ Residuals: runtime index_of naive per-offset (sci Horspool/
 memchr needs ruling), string(data) bulk copy still a copy,
 ReadFile + scan dominate low cell now; S1; -i ASCII;
 needle-newline; Windows mirror; missing emitter surfaces.
+
+## Runtime Horspool segment (DM 50858, approval 50860, order 51059)
+
+Determination DM 50872. Baseline probes (10 MB hay, load
+23.8->9.6, per-scan median): absent5 491ms, absent1 530,
+absent2 445, absent32 330, sparse5 469, adv a^99+b 704,
+(ab)^50+c 944, a^9+b 805. Wall: runtime sa_string_index_of /
+_last_index_of naive per-offset mem.eql (src/runtime/sa_std/
+string.zig), mirrors sa_std_windows/w07.zig + emit_js shim.
+zig 0.17 std.mem.findPos Horspools only hay>=52 and needle>4;
+sagrep needles often <=4, so hand-rolled: len>=2 Horspool
+skip table, len1 vectorized indexOfScalarPos, last_index_of
+reverse Horspool. Semantics unchanged (empty needle, from
+clamp, i32 result). Algorithm fuzzed 200k cases vs naive.
+Landed sci main 5af05ba3eb254352f18abd06bf0e43f4d8a876bd
+(base c0391a63 after 48c19f17 advanced by 3 dir-entry commits;
+three target files byte-identical at both bases; force:false,
+head read back). Build/verify on pinnedF+F tree copy
+(sci-horspool): full zig build ~72min under load, then
+sa-std-static (libsa_std.a is what build-exe links; first
+probe build against stale archive showed no gain, caught and
+rebuilt). Verify 43/44 (25/26+13/13+5/5, S1 only).
+Same-window probe old->new per scan: absent5 420.2->54.9ms
+(0.131x), absent1 215.5->15.4 (0.071x), absent2 213.9->98.1
+(0.459x), absent32 174.9->20.1 (0.115x), sparse5 209.6->41.2
+(0.197x), adv-ab101 353.3->202.0 (0.572x), adv-a100
+349.8->343.5 (0.982x), adv-a10 300.3->340.8 (1.135x;
+periodic adversarial skip=1 stays O(n*m), same class as std).
+Same-window sagrep low (interleaved, load ~9): low10
+692->405ms, low100 6852->3346ms median (~0.49x).
+Eight-grid repaid (repeats 15, load 9.57->13.65, avail 13G,
+bench log sha ad754469): low 3210.229ms/17.32x rg, high
+7000.222/9.92x, high/-c 4310.140/10.82x, high/-i
+9602.699/9.58x, sci src/-r 598.470/6.55x, 5000 small/-r
+4503.270/16.26x, sci src/-l 504.730/5.18x, sci src/--files
+298.815/3.72x. All eight ratios better than Index table
+(45.88/17.00/16.15/15.20/17.09/20.35/8.17/7.67); absolute ms
+higher on several cells (load window + sci src corpus now
+507 files/9.1MB). Eight-grid debt from 50702 closed.
+Residuals: periodic-adversarial O(n*m) (Two-Way not in
+scope), ReadFile + string(data) copy now dominate low cell,
+S1, -i ASCII, needle-newline, i32 index cap 2GiB.
