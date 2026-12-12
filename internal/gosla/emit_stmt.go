@@ -371,9 +371,28 @@ func (e *emitter) bindValue(name string, val ast.Expr, define bool) error {
 			e.strVars[name] = true
 		}
 	}
+	// DirEntry element binding: a plain let-copy of the struct
+	// double-frees the name Str at scope exit (raw probe r10);
+	// bind a header-copy literal instead.
+	if isDirEntryType(e.info.TypeOf(val)) {
+		v, err := e.expr(val)
+		if err != nil {
+			return err
+		}
+		e.needDirEntry = true
+		e.useStr = true
+		e.bind(name, fmt.Sprintf("__gosla_dir_entry { name: Str { ptr: %s.name.ptr, len: %s.name.len }, is_dir: %s.is_dir, kind: %s.kind }", v, v, v, v), define)
+		return nil
+	}
 	v, err := e.assignmentExpr(val)
 	if err != nil {
 		return err
+	}
+	if v == "" {
+		// Statement-level calls (fmt.Fprintln, os.Exit, ...) emit
+		// their effect and return no value text; binding that
+		// would emit `let name = ;`. Refuse loudly.
+		return e.refuse(val.Pos(), "this call has no usable result value here (statement position only)")
 	}
 	e.bind(name, v, define)
 	return nil
@@ -414,6 +433,17 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		}
 	}
 	if len(st.Lhs) != 1 || len(st.Rhs) != 1 {
+		// DirEntry/FileInfo method calls in multi-assign position
+		// (info, _ := e.Info()) refuse with their specific message.
+		if len(st.Rhs) == 1 {
+			if c, ok := ast.Unparen(st.Rhs[0]).(*ast.CallExpr); ok {
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+					if _, handled, err := e.callValueMethod(c, sel); handled {
+						return err
+					}
+				}
+			}
+		}
 		return e.refuse(st.Pos(), "multiple assignment not yet supported")
 	}
 	rhs := st.Rhs[0]

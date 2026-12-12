@@ -35,6 +35,9 @@ type emitter struct {
 	useEnv             bool            // os/env surface used: emit sa_std/os/env.sai import (IO unlock)
 	useFs              bool            // io/file surface used: emit sa_std/io/file/fs.sai import (IO unlock)
 	useIo              bool            // io surface used: emit sa_std/io/io.sai import (IO unlock)
+	useStringSai       bool            // string surface used: emit sa_std/string/string/string.sai import (Contains unlock)
+	needDirEntry       bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
+	needFileInfo       bool            // synthesised __gosla_file_info struct used (Stat unlock)
 	errVars            map[string]bool // locals holding a lowered (T, error) code (0 == nil)
 	inMain             bool            // current function is main (os.Exit lowers to return)
 	needArgs           bool            // emit __gosla_os_args (os.Args used)
@@ -44,6 +47,9 @@ type emitter struct {
 	needStrToLower     bool            // emit __gosla_str_to_lower
 	needBytesContains  bool            // emit __gosla_bytes_contains
 	needBytesIndexByte bool            // emit __gosla_bytes_index_byte
+	needStrLess        bool            // emit __gosla_str_less
+	needPathBase       bool            // emit __gosla_path_base
+	needI64Str         bool            // emit __gosla_i64_str
 	strVars            map[string]bool // locals currently holding Str values (vs native String)
 	strTargets         map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue       []string        // one entry per loop; range loops carry an increment
@@ -155,6 +161,21 @@ func Transpile(path string) (string, error) {
 	if e.useIo {
 		hdr += "@import \"sa_std/io/io.sai\"\n"
 	}
+	if e.useStringSai {
+		hdr += "@import \"sa_std/string/string/string.sai\"\n"
+	}
+	if e.needDirEntry {
+		// ReadDir unlock: fs.DirEntry lowers to this synthesised
+		// struct (name + is_dir + raw kind); Name()/IsDir() are
+		// intercepted at the call site. Declared in the header so
+		// it precedes every user function.
+		hdr += "\nstruct __gosla_dir_entry {\n    name: Str,\n    is_dir: bool,\n    kind: i64,\n}\n"
+	}
+	if e.needFileInfo {
+		// Stat unlock: os.FileInfo lowers to this synthesised
+		// struct; Name()/Size()/IsDir() are intercepted.
+		hdr += "\nstruct __gosla_file_info {\n    name: Str,\n    size: i64,\n    is_dir: bool,\n}\n"
+	}
 	if e.useStr {
 		// str.sla itself imports sa_std/string.sa, but the STR_PTR/STR_LEN
 		// macros must also be in scope here (the canary imports both).
@@ -190,12 +211,38 @@ func (e *emitter) refuseInterfaces(file *ast.File) error {
 	// Error results of recognised (T, error) calls lower to an i32 code
 	// (IO unlock), never a dynamic value: exempt those idents.
 	exempt := e.ioErrObjects(file)
+	// ReadDir/Stat unlock: fs.DirEntry and os.FileInfo lower to
+	// synthesised structs, never dynamic values: exempt expressions
+	// of those types. filepath.Walk/WalkDir subtrees are exempt too:
+	// the call itself refuses loudly in call() (closures cannot be
+	// function arguments), and that specific message must surface
+	// instead of the generic interface one for its callback params.
+	walkNodes := map[ast.Node]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if e.isPkgSel(c.Fun, "filepath", "Walk") || e.isPkgSel(c.Fun, "filepath", "WalkDir") {
+			ast.Inspect(c, func(m ast.Node) bool {
+				if m != nil {
+					walkNodes[m] = true
+				}
+				return true
+			})
+			return false
+		}
+		return true
+	})
 	var first ast.Expr
 	for expr, tv := range e.info.Types {
 		if tv.Type == nil {
 			continue
 		}
 		if _, isIface := tv.Type.Underlying().(*types.Interface); !isIface {
+			continue
+		}
+		if walkNodes[expr] || isDirEntryType(tv.Type) || isFileInfoType(tv.Type) {
 			continue
 		}
 		if id, ok := expr.(*ast.Ident); ok {
@@ -216,10 +263,44 @@ func (e *emitter) refuseInterfaces(file *ast.File) error {
 	return e.refuse(first.Pos(), "interface/any: no dynamic-value surface in sla_std yet (frontend does not rebuild dynamic-value lowering; see LANG-CANDIDATE-SLA-STD-DYN)")
 }
 
+// isDirEntryType reports whether t is io/fs.DirEntry (the interface
+// os.ReadDir returns; lowered to __gosla_dir_entry). os.DirEntry is
+// an alias, so unwrap aliases first.
+func isDirEntryType(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return false
+	}
+	obj := named.Obj()
+	return obj.Name() == "DirEntry" && obj.Pkg() != nil && obj.Pkg().Path() == "io/fs"
+}
+
+// isFileInfoType reports whether t is os.FileInfo (alias of
+// io/fs.FileInfo; lowered to __gosla_file_info).
+func isFileInfoType(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return false
+	}
+	obj := named.Obj()
+	return obj.Name() == "FileInfo" && obj.Pkg() != nil &&
+		(obj.Pkg().Path() == "io/fs" || obj.Pkg().Path() == "os")
+}
+
 // slaType maps a Go type to its SLA annotation; ok=false when unmapped.
 func (e *emitter) slaType(t types.Type) (string, bool) {
 	if t == nil {
 		return "", false
+	}
+	if isDirEntryType(t) {
+		e.needDirEntry = true
+		e.useStr = true
+		return "__gosla_dir_entry", true
+	}
+	if isFileInfoType(t) {
+		e.needFileInfo = true
+		e.useStr = true
+		return "__gosla_file_info", true
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:

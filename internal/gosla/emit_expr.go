@@ -203,6 +203,9 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		if e.isPkgSel(x, "os", "Stdin") {
 			return "", e.refuse(x.Pos(), "os.Stdin is only supported as the argument of io.ReadAll")
 		}
+		if e.isPkgSel(x, "os", "Stderr") || e.isPkgSel(x, "os", "Stdout") {
+			return "", e.refuse(x.Pos(), "os.Stderr/os.Stdout are only supported as fmt.Fprint/Fprintln/Fprintf writers or WriteString receivers")
+		}
 		// G3: a StarExpr base is field access through a pointer,
 		// not a whole-value deref: (*p).b is proven (r45/r49,
 		// s-g3m2), so it renders directly and bypasses the
@@ -726,10 +729,10 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 				// the `v, err := ...` lowering supports them.
 				if kind, ok := e.classifyIOCall(c); ok {
 					switch kind {
-					case ioReadFile, ioReadAllStdin, ioAtoi:
+					case ioReadFile, ioReadAllStdin, ioAtoi, ioReadDir, ioStat:
 						return "", e.refuse(c.Pos(), "%s.%s is only supported in assignment position (v, err := ...)", pkg.Name, sel.Sel.Name)
-					case ioReadDir:
-						return "", e.refuse(c.Pos(), "os.ReadDir is not yet supported in this segment (directory listing needs a DirEntry surface; Walk/WalkDir callbacks cannot be lowered: the SLA language does not pass closures as function arguments)")
+					case ioWalk:
+						return "", e.refuse(c.Pos(), "filepath.%s is not yet supported (Walk callbacks cannot be lowered: the SLA language does not pass closures as function arguments; recurse with os.ReadDir instead)", sel.Sel.Name)
 					case ioReadAll:
 						return "", e.refuse(c.Pos(), "io.ReadAll is only supported for os.Stdin in this segment")
 					}
@@ -768,6 +771,11 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 		}
 		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" && sel.Sel.Name == "Printf" {
 			return e.fmtPrintf(c)
+		}
+		// ReadDir/Stat/stderr unlock: method calls on lowered
+		// DirEntry/FileInfo values and os.Stderr/os.Stdout.
+		if v, handled, err := e.callValueMethod(c, sel); handled {
+			return v, err
 		}
 		return "", e.refuse(c.Pos(), "unsupported selector call")
 	}

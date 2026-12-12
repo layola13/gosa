@@ -62,6 +62,12 @@ func (e *emitter) rangeStmt(st *ast.RangeStmt) error {
 		src := ctr
 		if i == 1 {
 			src = item
+			// DirEntry range value: a plain let-copy of the
+			// struct double-frees the name Str at scope exit
+			// (raw probe r10); bind a header-copy literal.
+			if sl, ok := typ.Underlying().(*types.Slice); ok && isDirEntryType(sl.Elem()) {
+				src = fmt.Sprintf("__gosla_dir_entry { name: Str { ptr: %s.name.ptr, len: %s.name.len }, is_dir: %s.is_dir, kind: %s.kind }", item, item, item, item)
+			}
 		}
 		e.bind(id.Name, src, st.Tok == token.DEFINE)
 	}

@@ -909,9 +909,49 @@ func TestIOUnlockRefusals(t *testing.T) {
 		fingerprint string
 	}{
 		{
-			name:        "readdir_refuses",
-			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\".\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()) } }\n",
-			fingerprint: "interface/any: no dynamic-value surface",
+			name:        "walk_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\"; \"path/filepath\")\nfunc main() { err := filepath.Walk(\".\", func(path string, info os.FileInfo, err error) error { fmt.Println(path); return nil }); if err != nil { fmt.Println(\"err\") } }\n",
+			fingerprint: "filepath.Walk is not yet supported",
+		},
+		{
+			name:        "walkdir_refuses",
+			source:      "package main\nimport (\"fmt\"; \"io/fs\"; \"path/filepath\")\nfunc main() { err := filepath.WalkDir(\".\", func(path string, d fs.DirEntry, err error) error { fmt.Println(path); return nil }); if err != nil { fmt.Println(\"err\") } }\n",
+			fingerprint: "filepath.WalkDir is not yet supported",
+		},
+		{
+			name:        "direntry_type_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, _ := os.ReadDir(\".\"); fmt.Println(es[0].Type()) }\n",
+			fingerprint: "DirEntry.Type is not yet supported",
+		},
+		{
+			name:        "direntry_info_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, _ := os.ReadDir(\".\"); info, _ := es[0].Info(); fmt.Println(info.Name()) }\n",
+			fingerprint: "DirEntry.Info is not yet supported",
+		},
+		{
+			name:        "fileinfo_modtime_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { info, _ := os.Stat(\".\"); fmt.Println(info.ModTime()) }\n",
+			fingerprint: "FileInfo.ModTime is not yet supported",
+		},
+		{
+			name:        "fprint_writer_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintln(os.Stdin, \"hi\") }\n",
+			fingerprint: "only supported for os.Stderr and os.Stdout",
+		},
+		{
+			name:        "fprintf_verb_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintf(os.Stderr, \"%f\\n\", 1.5) }\n",
+			fingerprint: "fmt.Fprintf verb %f not yet supported",
+		},
+		{
+			name:        "readdir_expr_position_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Println(os.ReadDir(\".\")) }\n",
+			fingerprint: "only supported in assignment position",
+		},
+		{
+			name:        "stat_expr_position_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Println(os.Stat(\".\")) }\n",
+			fingerprint: "only supported in assignment position",
 		},
 		{
 			name:        "scan_refuses",

@@ -24,6 +24,28 @@
 // Error values lower to an i32 code (0 == nil); `err == nil` /
 // `err != nil` lower to a comparison against 0. Any other use of an
 // error value is a loud refusal at emit.
+// ReadDir/Walk + stderr + native Contains unlock (task 170, Muse
+// DM 49444). SLA-side facts (raw probes r1-r6, pinned sa dd853f20):
+//   - sa_fs_read_dir_entries + sa_fs_dir_entries_len +
+//     sa_std_fs_dir_entries_get + sa_fs_dir_entry_name_ptr/len/kind
+//     work; kind 1=file 2=dir 3=symlink 255=other. Order is raw
+//     getdents order, so the lowering sorts by name (Go os.ReadDir
+//     returns entries sorted by filename). Missing dir Err(3),
+//     file-as-dir Err(1).
+//   - sa_io_stderr() + sa_io_write_all write to fd 2 (stream split
+//     verified); sa_io_stdout() likewise for Fprint(os.Stdout, ...).
+//   - sa_string_index_of is Go-compatible semantically but SLOWER
+//     than the emitted byte loop (10MB absent needle: loop ~1.06s,
+//     native ~1.69s, first-byte native scan ~0.61s). The fast path
+//     is an emitted Boyer-Moore-Horspool helper (~0.10s, ~100MB/s);
+//     single-byte needles use the native scan. bytes.Contains is
+//     Horspool over Vec indexing (no Vec data pointer is reachable
+//     from .sla: field access on Vec is NotAStruct).
+//   - filepath.Walk/WalkDir callbacks cannot be lowered (closures
+//     are not function arguments): loud refusal; os.ReadDir enables
+//     recursion in user code.
+//   - os.Stat rides the same metadata family (sa_fs_metadata):
+//     Name/Size/IsDir wired; ModTime/Type/Info refuse loudly.
 package gosla
 
 import (
@@ -31,6 +53,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strconv"
 	"strings"
 )
 
@@ -42,7 +65,9 @@ const (
 	ioReadFile
 	ioReadAllStdin
 	ioAtoi
-	ioReadDir // recognised, refused: DirEntry surface pending
+	ioReadDir
+	ioStat
+	ioWalk    // recognised, refused: Walk callbacks cannot be lowered
 	ioReadAll // recognised, refused: only os.Stdin is supported
 	ioScan    // recognised, refused: fmt.Scan* needs a token scanner
 )
@@ -82,7 +107,17 @@ func (e *emitter) classifyIOCall(c *ast.CallExpr) (ioKind, bool) {
 		}
 		return ioAtoi, true
 	case "os.ReadDir":
+		if len(c.Args) != 1 {
+			return ioNone, false
+		}
 		return ioReadDir, true
+	case "os.Stat":
+		if len(c.Args) != 1 {
+			return ioNone, false
+		}
+		return ioStat, true
+	case "filepath.Walk", "filepath.WalkDir":
+		return ioWalk, true
 	case "fmt.Scan", "fmt.Scanln", "fmt.Scanf":
 		return ioScan, true
 	}
@@ -122,9 +157,11 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		}
 		if name == "Contains" {
 			e.needStrContains = true
+			e.useStringSai = true
 			return fmt.Sprintf("__gosla_str_contains(%s, %s)", a, b), true, nil
 		}
 		e.needStrIndex = true
+		e.useStringSai = true
 		return fmt.Sprintf("__gosla_str_index(%s, %s)", a, b), true, nil
 	case "strings.ToLower":
 		if len(c.Args) != 1 {
@@ -168,6 +205,12 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		return fmt.Sprintf("__gosla_bytes_index_byte(%s, %s)", a, b), true, nil
 	case "fmt.Scan", "fmt.Scanln", "fmt.Scanf":
 		return "", true, e.refuse(c.Pos(), "fmt.Scan is not yet supported (stdin scanning needs a token scanner; use io.ReadAll(os.Stdin) and parse the bytes)")
+	case "fmt.Fprint", "fmt.Fprintln":
+		return "", true, e.emitFprint(c, name == "Fprintln")
+	case "fmt.Fprintf":
+		return "", true, e.emitFprintf(c)
+	case "filepath.Walk", "filepath.WalkDir":
+		return "", true, e.refuse(c.Pos(), "filepath.%s is not yet supported (Walk callbacks cannot be lowered: the SLA language does not pass closures as function arguments; recurse with os.ReadDir instead)", name)
 	}
 	return "", false, nil
 }
@@ -272,17 +315,27 @@ func (e *emitter) ioErrObjects(file *ast.File) map[types.Object]bool {
 	out := map[types.Object]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
-		if !ok || len(as.Lhs) != 2 || len(as.Rhs) != 1 {
+		if !ok || len(as.Rhs) != 1 {
 			return true
 		}
 		c, ok := ast.Unparen(as.Rhs[0]).(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		if _, ok := e.classifyIOCall(c); !ok {
+		kind, ok := e.classifyIOCall(c)
+		if !ok {
 			return true
 		}
-		id, ok := as.Lhs[1].(*ast.Ident)
+		// filepath.Walk returns a lone error; exempt its result
+		// ident so the specific Walk refusal surfaces.
+		lhsIdx := 1
+		if kind == ioWalk {
+			lhsIdx = 0
+		}
+		if len(as.Lhs) != lhsIdx+1 {
+			return true
+		}
+		id, ok := as.Lhs[lhsIdx].(*ast.Ident)
 		if !ok || id.Name == "_" {
 			return true
 		}
@@ -301,8 +354,8 @@ func (e *emitter) ioErrObjects(file *ast.File) map[types.Object]bool {
 // value (empty slice / 0) behind, matching the Go (nil, err) result.
 func (e *emitter) assignIOCall(st *ast.AssignStmt, kind ioKind, c *ast.CallExpr) error {
 	switch kind {
-	case ioReadDir:
-		return e.refuse(c.Pos(), "os.ReadDir is not yet supported in this segment (directory listing needs a DirEntry surface; Walk/WalkDir callbacks cannot be lowered: the SLA language does not pass closures as function arguments)")
+	case ioWalk:
+		return e.refuse(c.Pos(), "filepath.Walk/WalkDir is not yet supported (Walk callbacks cannot be lowered: the SLA language does not pass closures as function arguments; recurse with os.ReadDir instead)")
 	case ioReadAll:
 		return e.refuse(c.Pos(), "io.ReadAll is only supported for os.Stdin in this segment")
 	case ioScan:
@@ -336,6 +389,14 @@ func (e *emitter) assignIOCall(st *ast.AssignStmt, kind ioKind, c *ast.CallExpr)
 		}
 	case ioAtoi:
 		if err := e.emitAtoi(st, c, valID.Name, errName, define, errTmp); err != nil {
+			return err
+		}
+	case ioReadDir:
+		if err := e.emitReadDir(st, c, valID.Name, errName, define, errTmp); err != nil {
+			return err
+		}
+	case ioStat:
+		if err := e.emitStat(st, c, valID.Name, errName, define, errTmp); err != nil {
 			return err
 		}
 	default:
@@ -560,6 +621,470 @@ func (e *emitter) emitAtoi(st *ast.AssignStmt, c *ast.CallExpr, valName, errName
 	return nil
 }
 
+// emitReadDir lowers `entries, err := os.ReadDir(path)`:
+// sa_fs_read_dir_entries -> Result<u64, i32>; each entry's name bytes
+// are copied into an owned Str (the entry handle is freed), kind maps
+// 1=file 2=dir 3=symlink 255=other, and the result is sorted by name
+// (Go os.ReadDir sorts; the raw surface returns getdents order).
+func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
+	if valName == "_" {
+		valName = e.tmp()
+		define = true
+	}
+	e.useFs = true
+	e.useStr = true
+	e.useVec = true
+	e.needDirEntry = true
+	ptr, length, err := e.ioPathStr(c.Args[0])
+	if err != nil {
+		return err
+	}
+	res := e.tmp()
+	e.line("let %s: Result<u64, i32> = sa_fs_read_dir_entries(%s, %s, 1099511627776);", res, ptr, length)
+	e.bindVec(valName, "__gosla_dir_entry", define)
+	h := e.tmp()
+	e.line("match %s {", res)
+	e.ind++
+	e.line("Ok(%s) => {", h)
+	e.ind++
+	n := e.tmp()
+	e.line("let %s: u64 = sa_fs_dir_entries_len(%s);", n, h)
+	i := e.tmp()
+	e.line("let %s: u64 = 0;", i)
+	e.line("while %s < %s {", i, n)
+	e.ind++
+	eh := e.tmp()
+	e.line("let %s: u64 = 0;", eh)
+	rc := e.tmp()
+	e.line("let %s: i32 = sa_std_fs_dir_entries_get(%s, %s, &%s);", rc, h, i, eh)
+	np := e.tmp()
+	e.line("let %s = sa_fs_dir_entry_name_ptr(%s);", np, eh)
+	nl := e.tmp()
+	e.line("let %s: u64 = sa_fs_dir_entry_name_len(%s);", nl, eh)
+	kind := e.tmp()
+	e.line("let %s: u32 = sa_fs_dir_entry_kind(%s);", kind, eh)
+	raw := e.tmp()
+	e.line("let %s: Str = Str { ptr: %s as u64, len: %s };", raw, np, nl)
+	buf := e.tmp()
+	e.line("let %s: Vec<u8> = Vec::new();", buf)
+	ctr := e.tmp()
+	e.line("let %s: u64 = 0;", ctr)
+	e.line("while %s < %s {", ctr, nl)
+	e.ind++
+	e.line("%s.push(str_byte_at(%s, %s));", buf, raw, ctr)
+	e.line("%s = %s + 1;", ctr, ctr)
+	e.ind--
+	e.line("}")
+	e.line("%s.push(__gosla_dir_entry { name: str_from_bytes_v(%s), is_dir: %s == 2, kind: %s as i64 });", valName, buf, kind, kind)
+	fr := e.tmp()
+	e.line("let %s: i32 = sa_fs_dir_entry_free(%s);", fr, eh)
+	e.line("%s = %s + 1;", i, i)
+	e.ind--
+	e.line("}")
+	fr2 := e.tmp()
+	e.line("let %s: i32 = sa_fs_dir_entries_free(%s);", fr2, h)
+	e.ind--
+	e.line("},")
+	et := e.tmp()
+	e.line("Err(%s) => {", et)
+	e.ind++
+	e.line("%s = %s;", errTmp, et)
+	e.ind--
+	e.line("},")
+	e.ind--
+	e.line("};")
+	// Sort by name inline (Go os.ReadDir sorts by filename; the raw
+	// surface returns getdents order). Iterative quicksort on the
+	// local Vec: mutating a Vec<struct> parameter hangs and a
+	// functional sort segfaults on this toolchain (raw probes
+	// r7/r8), while local index swaps work (r9).
+	e.needStrLess = true
+	stack := e.tmp()
+	sp := e.tmp()
+	lo := e.tmp()
+	hi := e.tmp()
+	mid := e.tmp()
+	pivot := e.tmp()
+	qi := e.tmp()
+	qj := e.tmp()
+	qt := e.tmp()
+	e.line("let %s: Vec<i64> = Vec::new();", stack)
+	e.line("%s.push(0);", stack)
+	e.line("%s.push(len(%s) - 1);", stack, valName)
+	e.line("let %s = 2;", sp)
+	e.line("while %s > 0 {", sp)
+	e.ind++
+	e.line("%s = %s - 2;", sp, sp)
+	e.line("let %s: i64 = %s[%s];", lo, stack, sp)
+	e.line("let %s: i64 = %s[%s + 1];", hi, stack, sp)
+	e.line("if %s < %s {", lo, hi)
+	e.ind++
+	e.line("let %s: i64 = (%s + %s) / 2;", mid, lo, hi)
+	e.line("let %s: Str = Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len };", pivot, valName, mid, valName, mid)
+	e.line("let %s: i64 = %s;", qi, lo)
+	e.line("let %s: i64 = %s;", qj, hi)
+	e.line("while %s <= %s {", qi, qj)
+	e.ind++
+	e.line("while __gosla_str_less(Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len }, %s) {", valName, qi, valName, qi, pivot)
+	e.ind++
+	e.line("%s = %s + 1;", qi, qi)
+	e.ind--
+	e.line("}")
+	e.line("while __gosla_str_less(%s, Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len }) {", pivot, valName, qj, valName, qj)
+	e.ind++
+	e.line("%s = %s - 1;", qj, qj)
+	e.ind--
+	e.line("}")
+	e.line("if %s <= %s {", qi, qj)
+	e.ind++
+	e.line("let %s = %s[%s];", qt, valName, qi)
+	e.line("%s[%s] = %s[%s];", valName, qi, valName, qj)
+	e.line("%s[%s] = %s;", valName, qj, qt)
+	e.line("%s = %s + 1;", qi, qi)
+	e.line("%s = %s - 1;", qj, qj)
+	e.ind--
+	e.line("};")
+	e.ind--
+	e.line("}")
+	e.line("if %s + 4 > len(%s) {", sp, stack)
+	e.ind++
+	e.line("%s.push(0);", stack)
+	e.line("%s.push(0);", stack)
+	e.line("%s.push(0);", stack)
+	e.line("%s.push(0);", stack)
+	e.ind--
+	e.line("};")
+	e.line("%s[%s] = %s;", stack, sp, lo)
+	e.line("%s[%s + 1] = %s;", stack, sp, qj)
+	e.line("%s[%s + 2] = %s;", stack, sp, qi)
+	e.line("%s[%s + 3] = %s;", stack, sp, hi)
+	e.line("%s = %s + 4;", sp, sp)
+	e.ind--
+	e.line("};")
+	e.ind--
+	e.line("}")
+	return nil
+}
+
+// emitStat lowers `info, err := os.Stat(path)` via sa_fs_metadata.
+// Name is the path base element (Go FileInfo.Name), Size and IsDir
+// come from the metadata handle. On error info is the zero struct.
+func (e *emitter) emitStat(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
+	if valName == "_" {
+		valName = e.tmp()
+		define = true
+	}
+	e.useFs = true
+	e.useStr = true
+	e.needFileInfo = true
+	e.needPathBase = true
+	pathTmp, err := e.bindStrTemp(c.Args[0])
+	if err != nil {
+		return err
+	}
+	zero := `__gosla_file_info { name: Str { ptr: STR_PTR("") as u64, len: STR_LEN("") }, size: 0, is_dir: false }`
+	if define {
+		e.line("let %s: __gosla_file_info = %s;", valName, zero)
+	} else {
+		e.line("%s = %s;", valName, zero)
+	}
+	res := e.tmp()
+	e.line("let %s: Result<u64, i32> = sa_fs_metadata(STR_PTR(%s), STR_LEN(%s));", res, pathTmp, pathTmp)
+	h := e.tmp()
+	e.line("match %s {", res)
+	e.ind++
+	e.line("Ok(%s) => {", h)
+	e.ind++
+	isDir := e.tmp()
+	e.line("let %s: u8 = sa_fs_metadata_is_directory(%s);", isDir, h)
+	sz := e.tmp()
+	e.line("let %s: u64 = sa_fs_metadata_len(%s);", sz, h)
+	e.line("%s = __gosla_file_info { name: __gosla_path_base(%s), size: %s as i64, is_dir: %s != 0 };", valName, pathTmp, sz, isDir)
+	fr := e.tmp()
+	// sa_fs_metadata_free is fallible (i32! in fs.sai): bind
+	// unannotated, the Result value is discarded.
+	e.line("let %s = sa_fs_metadata_free(%s);", fr, h)
+	e.ind--
+	e.line("},")
+	et := e.tmp()
+	e.line("Err(%s) => {", et)
+	e.ind++
+	e.line("%s = %s;", errTmp, et)
+	e.ind--
+	e.line("},")
+	e.ind--
+	e.line("};")
+	return nil
+}
+
+// stdStream reports whether x is os.Stderr / os.Stdout and returns the
+// sa_io accessor name.
+func (e *emitter) stdStream(x ast.Expr) (string, bool) {
+	if e.isPkgSel(x, "os", "Stderr") {
+		return "sa_io_stderr", true
+	}
+	if e.isPkgSel(x, "os", "Stdout") {
+		return "sa_io_stdout", true
+	}
+	return "", false
+}
+
+// writeStrPiece emits one sa_io_write_all of a Str-valued text to the
+// stream handle temp.
+func (e *emitter) writeStrPiece(handle, strText string) {
+	t := e.tmp()
+	e.line("let %s: Str = %s;", t, strText)
+	rc := e.tmp()
+	e.line("let %s: i32 = sa_io_write_all(%s, STR_PTR(%s), STR_LEN(%s));", rc, handle, t, t)
+}
+
+// writeLitPiece emits one sa_io_write_all of a literal byte string.
+func (e *emitter) writeLitPiece(handle, lit string) {
+	if lit == "" {
+		return
+	}
+	e.writeStrPiece(handle, fmt.Sprintf("Str { ptr: STR_PTR(%q) as u64, len: STR_LEN(%q) }", lit, lit))
+}
+
+// writeArgPiece emits one Fprint/Fprintf operand: string as-is, int
+// via __gosla_i64_str, bool as true/false. Anything else refuses.
+func (e *emitter) writeArgPiece(handle string, a ast.Expr) error {
+	at := e.info.TypeOf(a)
+	if at == nil {
+		return e.refuse(a.Pos(), "fmt.Fprint operand of unknown type")
+	}
+	if e.isString(at) {
+		v, err := e.strExpr(a)
+		if err != nil {
+			return err
+		}
+		e.writeStrPiece(handle, v)
+		return nil
+	}
+	if b, ok := at.Underlying().(*types.Basic); ok {
+		switch {
+		case b.Info()&types.IsInteger != 0:
+			v, err := e.expr(a)
+			if err != nil {
+				return err
+			}
+			e.needI64Str = true
+			e.writeStrPiece(handle, fmt.Sprintf("__gosla_i64_str(%s as i64)", v))
+			return nil
+		case b.Kind() == types.Bool:
+			v, err := e.expr(a)
+			if err != nil {
+				return err
+			}
+			// Branch so the operand evaluates exactly once.
+			e.line("if %s {", v)
+			e.ind++
+			e.writeLitPiece(handle, "true")
+			e.ind--
+			e.line("} else {")
+			e.ind++
+			e.writeLitPiece(handle, "false")
+			e.ind--
+			e.line("};")
+			return nil
+		}
+	}
+	return e.refuse(a.Pos(), "fmt.Fprint operand of type %s not yet supported (string, int and bool only)", at)
+}
+
+// emitFprint lowers fmt.Fprint/Fprintln(os.Stderr|os.Stdout, args...)
+// to sa_io_write_all pieces. Go spacing: Fprintln puts spaces between
+// all operands and a trailing newline; Fprint puts spaces only
+// between operands neither of which is a string.
+func (e *emitter) emitFprint(c *ast.CallExpr, println bool) error {
+	if len(c.Args) < 1 {
+		return e.refuse(c.Pos(), "fmt.Fprint needs a writer argument")
+	}
+	accessor, ok := e.stdStream(c.Args[0])
+	if !ok {
+		return e.refuse(c.Args[0].Pos(), "fmt.Fprint writer is only supported for os.Stderr and os.Stdout")
+	}
+	e.useIo = true
+	e.useStr = true
+	handle := e.tmp()
+	e.line("let %s: u64 = %s();", handle, accessor)
+	for i, a := range c.Args[1:] {
+		if i > 0 {
+			prevStr := e.isString(e.info.TypeOf(c.Args[i]))
+			curStr := e.isString(e.info.TypeOf(a))
+			if println || (!prevStr && !curStr) {
+				e.writeLitPiece(handle, " ")
+			}
+		}
+		if err := e.writeArgPiece(handle, a); err != nil {
+			return err
+		}
+	}
+	if println {
+		e.writeLitPiece(handle, "\n")
+	}
+	return nil
+}
+
+// emitFprintf lowers fmt.Fprintf(os.Stderr|os.Stdout, format, args...)
+// with a string-literal format: %d/%v/%s verbs and %% only (the
+// fmt.Printf subset), written as exact byte pieces (newlines kept).
+func (e *emitter) emitFprintf(c *ast.CallExpr) error {
+	if len(c.Args) < 2 {
+		return e.refuse(c.Pos(), "fmt.Fprintf needs a writer and a format argument")
+	}
+	accessor, ok := e.stdStream(c.Args[0])
+	if !ok {
+		return e.refuse(c.Args[0].Pos(), "fmt.Fprintf writer is only supported for os.Stderr and os.Stdout")
+	}
+	lit, ok := c.Args[1].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return e.refuse(c.Args[1].Pos(), "fmt.Fprintf format must be a string literal")
+	}
+	format, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return e.refuse(c.Args[1].Pos(), "fmt.Fprintf format literal does not unquote")
+	}
+	// Validate verbs before emitting anything.
+	verbs := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(format) {
+			return e.refuse(c.Args[1].Pos(), "fmt.Fprintf format ends with a bare %%")
+		}
+		switch format[i] {
+		case '%':
+		case 'd', 'v', 's':
+			verbs++
+		default:
+			return e.refuse(c.Args[1].Pos(), "fmt.Fprintf verb %%%c not yet supported", format[i])
+		}
+	}
+	if verbs != len(c.Args)-2 {
+		return e.refuse(c.Pos(), "fmt.Fprintf format has %d verbs for %d args", verbs, len(c.Args)-2)
+	}
+	e.useIo = true
+	e.useStr = true
+	handle := e.tmp()
+	e.line("let %s: u64 = %s();", handle, accessor)
+	argIdx := 2
+	start := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		e.writeLitPiece(handle, format[start:i])
+		i++
+		if format[i] == '%' {
+			e.writeLitPiece(handle, "%")
+		} else {
+			if err := e.writeArgPiece(handle, c.Args[argIdx]); err != nil {
+				return err
+			}
+			argIdx++
+		}
+		start = i + 1
+	}
+	e.writeLitPiece(handle, format[start:])
+	return nil
+}
+
+// callValueMethod intercepts method calls on lowered DirEntry /
+// FileInfo values and os.Stderr/os.Stdout WriteString/Write. It
+// returns handled=false when the selector is not one of those.
+func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (string, bool, error) {
+	// os.Stderr.WriteString(s) / os.Stdout.WriteString(s)
+	if accessor, ok := e.stdStream(sel.X); ok {
+		switch sel.Sel.Name {
+		case "WriteString":
+			if len(c.Args) != 1 {
+				return "", true, e.refuse(c.Pos(), "WriteString needs 1 arg")
+			}
+			e.useIo = true
+			e.useStr = true
+			handle := e.tmp()
+			e.line("let %s: u64 = %s();", handle, accessor)
+			v, err := e.strExpr(c.Args[0])
+			if err != nil {
+				return "", true, err
+			}
+			e.writeStrPiece(handle, v)
+			return "", true, nil
+		default:
+			return "", true, e.refuse(c.Pos(), "os.Stderr/os.Stdout method %s not yet supported (WriteString only)", sel.Sel.Name)
+		}
+	}
+	rt := e.info.TypeOf(sel.X)
+	if rt == nil {
+		return "", false, nil
+	}
+	if isDirEntryType(rt) {
+		e.needDirEntry = true
+		e.useStr = true
+		switch sel.Sel.Name {
+		case "Name":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "DirEntry.Name needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return fmt.Sprintf("Str { ptr: %s.name.ptr, len: %s.name.len }", v, v), true, nil
+		case "IsDir":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "DirEntry.IsDir needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return v + ".is_dir", true, nil
+		default:
+			return "", true, e.refuse(c.Pos(), "DirEntry.%s is not yet supported (Name and IsDir only)", sel.Sel.Name)
+		}
+	}
+	if isFileInfoType(rt) {
+		e.needFileInfo = true
+		e.useStr = true
+		switch sel.Sel.Name {
+		case "Name":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "FileInfo.Name needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return fmt.Sprintf("Str { ptr: %s.name.ptr, len: %s.name.len }", v, v), true, nil
+		case "Size":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "FileInfo.Size needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return v + ".size", true, nil
+		case "IsDir":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "FileInfo.IsDir needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return v + ".is_dir", true, nil
+		default:
+			return "", true, e.refuse(c.Pos(), "FileInfo.%s is not yet supported (Name, Size and IsDir only)", sel.Sel.Name)
+		}
+	}
+	return "", false, nil
+}
+
 // emitHelpers writes the synthesised .sla helpers the flags request, after
 // the user's functions (forward references are proven: raw probe r7 calls
 // a helper defined after main).
@@ -573,13 +1098,13 @@ func (e *emitter) emitHelpers() {
 		e.useVec = true
 		e.sb.WriteString(helperOsArgs)
 	}
-	if e.needStrContains {
+	if e.needStrContains || e.needStrIndex {
 		e.useStr = true
-		e.sb.WriteString(helperStrContains)
-	}
-	if e.needStrIndex {
-		e.useStr = true
+		e.useVec = true
 		e.sb.WriteString(helperStrIndex)
+	}
+	if e.needStrContains {
+		e.sb.WriteString(helperStrContains)
 	}
 	if e.needStrToLower {
 		e.useStr = true
@@ -593,6 +1118,19 @@ func (e *emitter) emitHelpers() {
 	if e.needBytesIndexByte {
 		e.useVec = true
 		e.sb.WriteString(helperBytesIndexByte)
+	}
+	if e.needStrLess {
+		e.useStr = true
+		e.sb.WriteString(helperStrLess)
+	}
+	if e.needPathBase {
+		e.useStr = true
+		e.sb.WriteString(helperPathBase)
+	}
+	if e.needI64Str {
+		e.useStr = true
+		e.useVec = true
+		e.sb.WriteString(helperI64Str)
 	}
 }
 
@@ -714,36 +1252,11 @@ fn __gosla_os_args() -> Vec<Str> {
 }
 `
 
-const helperStrContains = `
-fn __gosla_str_contains(hay: Str, needle: Str) -> bool {
-    let hn: u64 = str_len(hay);
-    let nn: u64 = str_len(needle);
-    if nn == 0 {
-        return true;
-    };
-    if nn > hn {
-        return false;
-    };
-    let i: u64 = 0;
-    while i + nn <= hn {
-        let j: u64 = 0;
-        let ok: bool = true;
-        while j < nn {
-            if str_byte_at(hay, i + j) != str_byte_at(needle, j) {
-                ok = false;
-                break;
-            };
-            j = j + 1;
-        }
-        if ok {
-            return true;
-        };
-        i = i + 1;
-    }
-    return false;
-}
-`
-
+// Boyer-Moore-Horspool search (Contains unlock, DM 49444): the
+// native sa_string_index_of is slower than the old emitted byte
+// loop (measured 10MB absent needle: native ~1.69s, loop ~1.06s,
+// Horspool ~0.10s). Single-byte needles use the native scan
+// (~0.61s/10MB), which beats Horspool's degenerate skip of 1.
 const helperStrIndex = `
 fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
     let hn: u64 = str_len(hay);
@@ -754,23 +1267,44 @@ fn __gosla_str_index(hay: Str, needle: Str) -> i64 {
     if nn > hn {
         return -1;
     };
+    if nn == 1 {
+        let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), 1, 0);
+        return r as i64;
+    };
+    let skip: Vec<u64> = Vec::new();
     let i: u64 = 0;
-    while i + nn <= hn {
-        let j: u64 = 0;
+    while i < 256 {
+        skip.push(nn);
+        i = i + 1;
+    }
+    let j: u64 = 0;
+    while j + 1 < nn {
+        skip[str_byte_at(needle, j) as u64] = nn - 1 - j;
+        j = j + 1;
+    }
+    let pos: u64 = 0;
+    while pos + nn <= hn {
+        let k: u64 = nn;
         let ok: bool = true;
-        while j < nn {
-            if str_byte_at(hay, i + j) != str_byte_at(needle, j) {
+        while k > 0 {
+            k = k - 1;
+            if str_byte_at(hay, pos + k) != str_byte_at(needle, k) {
                 ok = false;
                 break;
             };
-            j = j + 1;
         }
         if ok {
-            return i as i64;
+            return pos as i64;
         };
-        i = i + 1;
+        pos = pos + skip[str_byte_at(hay, pos + nn - 1) as u64];
     }
     return -1;
+}
+`
+
+const helperStrContains = `
+fn __gosla_str_contains(hay: Str, needle: Str) -> bool {
+    return __gosla_str_index(hay, needle) >= 0;
 }
 `
 
@@ -802,21 +1336,32 @@ fn __gosla_bytes_contains(hay: Vec<u8>, needle: Vec<u8>) -> bool {
     if nn > hn {
         return false;
     };
-    let i = 0;
-    while i + nn <= hn {
-        let j = 0;
+    let skip: Vec<u64> = Vec::new();
+    let i: u64 = 0;
+    while i < 256 {
+        skip.push(nn as u64);
+        i = i + 1;
+    }
+    let j = 0;
+    while j + 1 < nn {
+        skip[needle[j] as u64] = (nn - 1 - j) as u64;
+        j = j + 1;
+    }
+    let pos = 0;
+    while pos + nn <= hn {
+        let k = nn;
         let ok: bool = true;
-        while j < nn {
-            if hay[i + j] != needle[j] {
+        while k > 0 {
+            k = k - 1;
+            if hay[pos + k] != needle[k] {
                 ok = false;
                 break;
             };
-            j = j + 1;
         }
         if ok {
             return true;
         };
-        i = i + 1;
+        pos = pos + skip[hay[pos + nn - 1] as u64] as i64;
     }
     return false;
 }
@@ -833,6 +1378,76 @@ fn __gosla_bytes_index_byte(hay: Vec<u8>, c: u8) -> i64 {
         i = i + 1;
     }
     return -1;
+}
+`
+
+const helperStrLess = `
+fn __gosla_str_less(a: Str, b: Str) -> bool {
+    let an: u64 = str_len(a);
+    let bn: u64 = str_len(b);
+    let n: u64 = an;
+    if bn < n {
+        n = bn;
+    };
+    let i: u64 = 0;
+    while i < n {
+        let x = str_byte_at(a, i);
+        let y = str_byte_at(b, i);
+        if x != y {
+            return x < y;
+        };
+        i = i + 1;
+    }
+    return an < bn;
+}
+`
+
+const helperPathBase = `
+fn __gosla_path_base(p: Str) -> Str {
+    let n: u64 = str_len(p);
+    if n == 0 {
+        return Str { ptr: STR_PTR(".") as u64, len: STR_LEN(".") };
+    };
+    let end: u64 = n;
+    while end > 1 && str_byte_at(p, end - 1) == 47 {
+        end = end - 1;
+    }
+    let start: u64 = end;
+    while start > 0 && str_byte_at(p, start - 1) != 47 {
+        start = start - 1;
+    }
+    if start == end {
+        return Str { ptr: STR_PTR("/") as u64, len: STR_LEN("/") };
+    };
+    return Str { ptr: STR_PTR(p) as u64 + start, len: end - start };
+}
+`
+
+const helperI64Str = `
+fn __gosla_i64_str(v: i64) -> Str {
+    if v == 0 {
+        return Str { ptr: STR_PTR("0") as u64, len: STR_LEN("0") };
+    };
+    let neg: bool = v < 0;
+    let u: u64 = v as u64;
+    if neg {
+        u = (0 - (v + 1)) as u64 + 1;
+    };
+    let rev: Vec<u8> = Vec::new();
+    while u > 0 {
+        rev.push((48 + u % 10) as u8);
+        u = u / 10;
+    }
+    let out: Vec<u8> = Vec::new();
+    if neg {
+        out.push(45);
+    };
+    let i = len(rev);
+    while i > 0 {
+        i = i - 1;
+        out.push(rev[i]);
+    }
+    return str_from_bytes_v(out);
 }
 `
 
