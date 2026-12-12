@@ -11,6 +11,11 @@
 // strings.Contains NUL scan 18MB/s vs bytes.IndexByte 180MB/s;
 // ReadFile/ToLower/str_concat costs are emitter-surface, recorded
 // in RESULT-SAGREP-GSA-170.md).
+// Print path (50426): matching lines are collected as strings
+// during the scan (prefix built by concat, not fmt.Printf) and
+// written in concat16 batches; per-line WriteString/Printf was
+// 1.33/5.2us per line. Walk-back to line start stays a byte
+// loop (bench shape ~1 check; mid-line needle ~47ns/byte).
 // Remaining gaps (recorded in RESULT-SAGREP-GSA-170.md): empty argv
 // elements are dropped by the sci args surface; in-tree file
 // symlinks are searched and listed (grep -r / rg --files skip
@@ -75,11 +80,25 @@ func readDirOK(p string) bool {
 // instead of a byte walk (49743 profiling: walks +3.18s/100MB
 // high, Index-call overhead ~3.6us). A needle containing a
 // newline byte is not given GNU grep's multi-pattern semantics.
+// itoa renders a non-negative int (strconv.Itoa is not wired).
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	digits := "0123456789"
+	s := digits[:0]
+	for n > 0 {
+		d := n - (n/10)*10
+		s = digits[d:d+1] + s
+		n = n / 10
+	}
+	return s
+}
+
 func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
 	count := 0
-	matchStarts := []int{}
-	matchEnds := []int{}
-	matchLns := []int{}
+	parts := []string{}
+	prefix := nameLines + ":"
 	pos := 0
 	ln := 1
 	lnPos := 0
@@ -99,9 +118,6 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 			end = m + nl
 		}
 		if !flagC {
-			// Single-condition loop: && is eager in the
-			// lowering, so hay[start-1] must not be
-			// evaluated out of range.
 			start := m
 			for start > 0 {
 				if hay[start-1] == 10 {
@@ -111,15 +127,28 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 			}
 			if flagN {
 				for lnPos < start {
-					if hay[lnPos] == 10 {
+					r2 := strings.Index(hay[lnPos:], "\n")
+					if r2 < 0 {
+						lnPos = start
+					} else if lnPos+r2 < start {
 						ln = ln + 1
+						lnPos = lnPos + r2 + 1
+					} else {
+						lnPos = start
 					}
-					lnPos = lnPos + 1
 				}
-				matchLns = append(matchLns, ln)
+				if multi {
+					parts = append(parts, prefix+itoa(ln)+":"+text[start:end]+"\n")
+				} else {
+					parts = append(parts, itoa(ln)+":"+text[start:end]+"\n")
+				}
+			} else if multi {
+				parts = append(parts, prefix+text[start:end]+"\n")
+			} else if end < len(text) {
+				parts = append(parts, text[start:end+1])
+			} else {
+				parts = append(parts, text[start:end]+"\n")
 			}
-			matchStarts = append(matchStarts, start)
-			matchEnds = append(matchEnds, end)
 		}
 		if nl < 0 {
 			break
@@ -127,20 +156,12 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 		pos = end + 1
 	}
 	mi := 0
-	for mi < len(matchStarts) {
-		st := matchStarts[mi]
-		en := matchEnds[mi]
-		if multi && flagN {
-			fmt.Printf("%s:%d:%s\n", nameLines, matchLns[mi], text[st:en])
-		} else if multi {
-			fmt.Printf("%s:%s\n", nameLines, text[st:en])
-		} else if flagN {
-			fmt.Printf("%d:%s\n", matchLns[mi], text[st:en])
-		} else if en < len(text) {
-			os.Stdout.WriteString(text[st : en+1])
-		} else {
-			fmt.Println(text[st:en])
-		}
+	for mi+16 <= len(parts) {
+		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3] + parts[mi+4] + parts[mi+5] + parts[mi+6] + parts[mi+7] + parts[mi+8] + parts[mi+9] + parts[mi+10] + parts[mi+11] + parts[mi+12] + parts[mi+13] + parts[mi+14] + parts[mi+15])
+		mi = mi + 16
+	}
+	for mi < len(parts) {
+		os.Stdout.WriteString(parts[mi])
 		mi = mi + 1
 	}
 	if binary && count > 0 {
