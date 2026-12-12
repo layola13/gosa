@@ -465,3 +465,70 @@ unreadable-file deviations; -i ASCII; needle-newline;
 Windows runtime string allocator mirror; Index body and
 per-line print on scan cells; ReadDir lowering per-entry
 cost; missing emitter surfaces as before.
+
+## Index segment (Muse DM 50249, determination 50298, approval 50304)
+
+Probe-first decomposition (10MB verify-shape corpora, high =
+65k matches, load ~10, avail 7-8G): sagrep high print 386ms,
+-c 253, low 252; needle-Index-only 212, -c shape 219,
++walk-back 269, +appends 277, absent Index once 144,
+WriteString 1.2us/line. SLA comparison incl hay build: native
+sa_string_index_of loop 102ms, emitted-helper replica
+(str_byte_at Horspool) 138, Vec Horspool 53, str_byte_at
+walk 262, native absent once 85. Layer: the emitted
+__gosla_str_index probed every byte through the str_byte_at
+extern on both hay and needle. Second Index("\n") ~7ms/65k
+matches, not the wall. Hand Go Horspool over []byte measured
+454ms (needle[k] string indexing is the same extern poison);
+Vec scan surface is missing ([]byte slice expr / helper
+params / bytes.Index unwired), out of segment.
+
+Change (gosla emitter, 2 files +90/-41): __gosla_str_index
+delegates to native sa_string_index_of for all needles
+(single-byte already did). Supersedes the DM 49444
+measurement (native slower) from before the F runtime fix.
+TestStrIndexNativeOracle 3 cases; index_array_skip renamed
+index_native. Warehouse a12-01..04 PASS; full sweep 137 =
+110 PASS / 27 REFUSED-OK / 0 FAIL. Verify 43/44 (S1 only).
+Toolchain: pinned dd853f20 copy + F patch (std_fs
+readWholeFile hunk inapplicable on pinned, recorded);
+sci-main policy-skew caveat unchanged.
+
+10MB new vs old: -c 253->145ms, high print 386->330,
+low 252->216, -i 459->371 (same-window old).
+
+Eight-grid repeats 15, load 12.21 -> 11.84, avail 7G gate
+met, bench log sha256 deb6cdac...:
+
+| Corpus | Index ms | Index xrg | F ms | F xrg |
+|---|---:|---:|---:|---:|
+| 100 MB low | 2038.730 | 45.88x | 3095.438 | 71.05x |
+| 100 MB high | 3294.158 | 17.00x | 8076.094 | 44.37x |
+| 100 MB high / -c | 1369.852 | 16.15x | 6443.474 | 63.29x |
+| 100 MB high / -i | 3922.211 | 15.20x | 9033.220 | 35.66x |
+| sci src / -r | 281.332 | 17.09x | 522.114 | 30.45x |
+| 5000 small files / -r | 739.828 | 20.35x | 1561.244 | 44.36x |
+| sci src / -l | 134.525 | 8.17x | 200.596 | 16.53x |
+| sci src / --files | 76.624 | 7.67x | 79.154 | 10.38x |
+
+All eight cells improved in ms and ratio vs the F table,
+in a higher-load window. Demos gate: 22_concat main.sla
+drift pre-exists on clean main (scan-opt concat3), not
+this segment.
+
+Residuals (named): S1 empty argv; runtime index_of is a
+naive per-offset mem.eql loop (adversarial needle/hay
+degrades quadratically; Horspool degenerated there too;
+sci-side Horspool/memchr needs separate ruling); i32
+result caps hay at 2GiB; per-line print ~1.2us and
+walk-back on print cells; ReadDir lowering per-entry
+cost; in-tree file symlink / unreadable deviations;
+-i ASCII; needle-newline; Windows runtime mirror;
+missing emitter surfaces as before.
+
+Landing: gosa main c7aa6aab72015fd28ad8b10ad9975f5442181bde
+(base 4af9fc56, 2 files +90/-41, force:false, head read
+back). Harness: cmd go test ok; native GOSLA_NATIVE=1
+-timeout 60m ok 1273.703s (load rising to ~17, avail 7G);
+diff_gate + run_cases + run_chain unittests ok; demos gate
+only pre-existing 22_concat drift.
