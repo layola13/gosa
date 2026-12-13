@@ -1628,6 +1628,36 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			},
 		},
 		{
+			// Lower-view fusion (52059): hay defined by
+			// strings.ToLower(text), used only as Index haystack,
+			// elides the lowered copy into runtime fold-index.
+			name:   "lower_view_fold",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { text := \"AbC nEeDlE xYz NEEDLE\"; hay := strings.ToLower(text); fmt.Println(strings.Index(hay, \"needle\")); fmt.Println(strings.Index(hay[5:], \"needle\")); fmt.Println(strings.Contains(hay, \"xyz\")); fmt.Println(strings.Index(hay, \"absent\")) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index_maybe_fold(hay,",
+				"fn __gosla_str_index_maybe_fold",
+				"sa_string_index_of_fold(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64)",
+			},
+		},
+		{
+			// Mixed alias/ToLower definitions (sagrep -i shape):
+			// flag selects fold vs plain index at runtime.
+			name:   "lower_view_mixed",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc scan(text string, needle string, flagI bool) int { hay := \"\"; if flagI { hay = strings.ToLower(text) } else { hay = text }; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], needle); if rel < 0 { break }; n = n + 1; pos = pos + rel + len(needle) }; return n }\nfunc main() { fmt.Println(scan(\"Needle needle NEEDLE\", \"needle\", true)); fmt.Println(scan(\"Needle needle NEEDLE\", \"needle\", false)) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index_maybe_fold(hay, needle, pos,",
+			},
+		},
+		{
+			// Fallback: hay used beyond Index keeps the copy.
+			name:   "lower_view_fallback",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { text := \"AbC\"; hay := strings.ToLower(text); fmt.Println(len(hay)); fmt.Println(strings.Index(hay, \"b\")) }\n",
+			wantInSLA: []string{
+				"let hay = __gosla_str_to_lower(Str",
+				"__gosla_str_index(hay,",
+			},
+		},
+		{
 			name:   "string_bytes_bulk",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { b := []byte{104, 105, 0, 33}; fmt.Println(len(string(b))); fmt.Println(strings.Index(string(b), string([]byte{0}))) }\n",
 			wantInSLA: []string{

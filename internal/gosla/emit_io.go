@@ -170,6 +170,14 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 				if err != nil {
 					return "", true, err
 				}
+				if lv := e.lowerViewOf(se.X); lv != nil {
+					e.needStrIndexMaybeFold = true
+					e.useStringSai = true
+					if name == "Contains" {
+						return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, %s, %s) >= 0", a, b, from, lv.flagVar), true, nil
+					}
+					return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, %s, %s)", a, b, from, lv.flagVar), true, nil
+				}
 				e.needStrIndexFrom = true
 				e.useStringSai = true
 				if name == "Contains" {
@@ -185,6 +193,14 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		b, err := e.strExpr(c.Args[1])
 		if err != nil {
 			return "", true, err
+		}
+		if lv := e.lowerViewOf(c.Args[0]); lv != nil {
+			e.needStrIndexMaybeFold = true
+			e.useStringSai = true
+			if name == "Contains" {
+				return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, 0, %s) >= 0", a, b, lv.flagVar), true, nil
+			}
+			return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, 0, %s)", a, b, lv.flagVar), true, nil
 		}
 		if name == "Contains" {
 			e.needStrContains = true
@@ -565,6 +581,164 @@ func (e *emitter) scanReadViews(body *ast.BlockStmt) map[types.Object]*readView 
 	}
 	return out
 }
+
+// lowerView is a string variable fused into fold-index (52059): its
+// definitions are only aliases of one source string or
+// strings.ToLower(source), and its only uses are strings.Index /
+// strings.Contains haystack positions. The ToLower whole copy is
+// elided: the variable holds the source header and flagVar records
+// whether the current value is the lowered form; Index then calls
+// __gosla_str_index_maybe_fold, which dispatches to the runtime
+// sa_string_index_of_fold (ASCII fold Horspool) or plain index_of.
+// Strings are immutable, so aliasing the source header is
+// unobservable except through the elided copy; fold-index on the
+// source returns exactly Index(ToLower(source), needle) offsets
+// because ASCII lowering preserves length and fold compare matches
+// lowered compare byte for byte. Anything else (extra uses,
+// other definition shapes, closure capture) keeps the copying path.
+type lowerView struct {
+	flagVar  string
+	declared bool
+}
+
+func (e *emitter) lowerViewOf(x ast.Expr) *lowerView {
+	id, ok := ast.Unparen(x).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	obj := e.info.Uses[id]
+	if obj == nil {
+		return nil
+	}
+	return e.lowerViews[obj]
+}
+
+// scanLowerViews finds lowerView candidates in one function body.
+func (e *emitter) scanLowerViews(body *ast.BlockStmt) map[types.Object]*lowerView {
+	occ := map[types.Object]int{}
+	defs := map[types.Object]int{}
+	lowerDefs := map[types.Object]int{}
+	litDefPos := map[types.Object]token.Pos{}
+	firstDefPos := map[types.Object]token.Pos{}
+	srcOf := map[types.Object]types.Object{}
+	badSrc := map[types.Object]bool{}
+	indexUses := map[types.Object]int{}
+	litDepth := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			litDepth++
+			return true
+		case nil:
+			return true
+		case *ast.Ident:
+			if obj := e.info.Defs[n]; obj != nil {
+				occ[obj]++
+			} else if obj := e.info.Uses[n]; obj != nil {
+				occ[obj]++
+			}
+		case *ast.AssignStmt:
+			if litDepth == 0 && len(n.Lhs) == 1 && len(n.Rhs) == 1 {
+				if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+					obj := e.info.Defs[id]
+					if obj == nil {
+						obj = e.info.Uses[id]
+					}
+					if obj != nil && e.isString(obj.Type()) {
+						rhs := ast.Unparen(n.Rhs[0])
+						if lit, ok := rhs.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							// Zero/empty initialiser before the
+							// alias/ToLower definitions (the
+							// branch shape avoiding UseAfterMove).
+							defs[obj]++
+							if litDefPos[obj] == 0 || n.Pos() > litDefPos[obj] {
+								litDefPos[obj] = n.Pos()
+							}
+						}
+						if c, ok := rhs.(*ast.CallExpr); ok && e.isPkgSel(c.Fun, "strings", "ToLower") && len(c.Args) == 1 {
+							if arg, ok := ast.Unparen(c.Args[0]).(*ast.Ident); ok {
+								if src := e.info.Uses[arg]; src != nil && src != obj {
+									defs[obj]++
+									lowerDefs[obj]++
+									if firstDefPos[obj] == 0 || n.Pos() < firstDefPos[obj] {
+										firstDefPos[obj] = n.Pos()
+									}
+									if prev, seen := srcOf[obj]; seen && prev != src {
+										badSrc[obj] = true
+									}
+									srcOf[obj] = src
+								}
+							}
+						} else if arg, ok := rhs.(*ast.Ident); ok {
+							if src := e.info.Uses[arg]; src != nil && src != obj {
+								defs[obj]++
+								if firstDefPos[obj] == 0 || n.Pos() < firstDefPos[obj] {
+									firstDefPos[obj] = n.Pos()
+								}
+								if prev, seen := srcOf[obj]; seen && prev != src {
+									badSrc[obj] = true
+								}
+								srcOf[obj] = src
+							}
+						}
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if litDepth == 0 && len(n.Args) == 2 &&
+				(e.isPkgSel(n.Fun, "strings", "Index") || e.isPkgSel(n.Fun, "strings", "Contains")) {
+				hay := ast.Unparen(n.Args[0])
+				if se, ok := hay.(*ast.SliceExpr); ok && se.High == nil && se.Low != nil && !se.Slice3 {
+					hay = ast.Unparen(se.X)
+				}
+				if id, ok := hay.(*ast.Ident); ok {
+					if obj := e.info.Uses[id]; obj != nil {
+						indexUses[obj]++
+					}
+				}
+			}
+		}
+		return true
+	})
+	out := map[types.Object]*lowerView{}
+	for obj, d := range defs {
+		if lowerDefs[obj] >= 1 && !badSrc[obj] && indexUses[obj] >= 1 &&
+			occ[obj] == d+indexUses[obj] &&
+			(litDefPos[obj] == 0 || litDefPos[obj] < firstDefPos[obj]) {
+			out[obj] = &lowerView{}
+		}
+	}
+	return out
+}
+
+const helperStrIndexMaybeFold = `
+fn __gosla_str_index_maybe_fold(hay: Str, needle: Str, from: i64, fold: bool) -> i64 {
+    let hn: u64 = str_len(hay);
+    let nn: u64 = str_len(needle);
+    if from < 0 {
+        return -1;
+    };
+    if from as u64 > hn {
+        return -1;
+    };
+    if nn == 0 {
+        return 0;
+    };
+    if nn > hn {
+        return -1;
+    };
+    let r: i32 = 0;
+    if fold {
+        r = sa_string_index_of_fold(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64);
+    } else {
+        r = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64);
+    };
+    if r < 0 {
+        return -1;
+    };
+    return r as i64 - from;
+}
+`
 
 func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName string, valObj types.Object, errName string, define bool, errTmp string) error {
 	e.useFs = true
@@ -1229,6 +1403,11 @@ func (e *emitter) emitHelpers() {
 		e.useStr = true
 		e.useVec = true
 		e.sb.WriteString(helperStrIndexFrom)
+	}
+	if e.needStrIndexMaybeFold {
+		e.useStr = true
+		e.useVec = true
+		e.sb.WriteString(helperStrIndexMaybeFold)
 	}
 	if e.needStrFromBytes {
 		e.useStr = true

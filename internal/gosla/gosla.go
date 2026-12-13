@@ -23,47 +23,49 @@ type Refusal struct {
 func (r *Refusal) Error() string { return fmt.Sprintf("%s: gosla: %s", r.Pos, r.Msg) }
 
 type emitter struct {
-	fset               *token.FileSet
-	info               *types.Info
-	sb                 strings.Builder
-	ind                int
-	useVec             bool
-	useMap             bool
-	useChan            bool
-	useStr             bool            // Str surface used: emit sla_std/str.sla imports
-	usePtr             bool            // pointer surface used: emit sa_std/core/ptr/ptr.sa import (G1/G6)
-	useEnv             bool            // os/env surface used: emit sa_std/os/env.sai import (IO unlock)
-	useFs              bool            // io/file surface used: emit sa_std/io/file/fs.sai import (IO unlock)
-	useIo              bool            // io surface used: emit sa_std/io/io.sai import (IO unlock)
-	useStringSai       bool            // string surface used: emit sa_std/string/string/string.sai import (Contains unlock)
-	useVecPacked       bool            // bulk Vec<u8> append used: emit sa_std/vec_packed.sla import (scan-opt 49743)
-	needDirEntry       bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
-	needFileInfo       bool            // synthesised __gosla_file_info struct used (Stat unlock)
-	errVars            map[string]bool // locals holding a lowered (T, error) code (0 == nil)
-	inMain             bool            // current function is main (os.Exit lowers to return)
-	needArgs           bool            // emit __gosla_os_args (os.Args used)
-	needHexVal         bool            // emit __gosla_hexval (JSON \u escapes)
-	needStrContains    bool            // emit __gosla_str_contains
-	needStrIndex       bool            // emit __gosla_str_index
-	needStrIndexFrom   bool            // emit __gosla_str_index_from (Index(hay[pos:], n), low-wall 50710)
-	needStrFromBytes   bool            // emit __gosla_str_from_bytes (string([]byte) bulk, low-wall 50710)
-	needStrToLower     bool            // emit __gosla_str_to_lower
-	needBytesContains  bool            // emit __gosla_bytes_contains
-	needBytesIndexByte bool            // emit __gosla_bytes_index_byte
-	needStrLess        bool            // emit __gosla_str_less
-	needPathBase       bool            // emit __gosla_path_base
-	needI64Str         bool            // emit __gosla_i64_str
-	needConcat         map[int]bool    // emit __gosla_str_concatN for flattened + chains (scan-opt 49743)
-	strVars            map[string]bool // locals currently holding Str values (vs native String)
-	strTargets         map[string]bool // locals that must hold Str from their first binding (pre-scan)
-	loopContinue       []string        // one entry per loop; range loops carry an increment
-	tmpSeq             int
-	sourceNames        map[string]bool // reserve source identifiers when naming temporaries
-	funcDecls          map[*types.Func]*ast.FuncDecl
-	scopes             []goScope // goroutine/channel lifetime scopes (emit_chan.go)
-	fnBase             int       // scopes index where the current function starts
-	fnRetStr           bool      // current function's single result is string-typed (declared Str)
-	readViews          map[types.Object]*readView // ReadFile vars fused into borrowed Str views (51999)
+	fset                  *token.FileSet
+	info                  *types.Info
+	sb                    strings.Builder
+	ind                   int
+	useVec                bool
+	useMap                bool
+	useChan               bool
+	useStr                bool            // Str surface used: emit sla_std/str.sla imports
+	usePtr                bool            // pointer surface used: emit sa_std/core/ptr/ptr.sa import (G1/G6)
+	useEnv                bool            // os/env surface used: emit sa_std/os/env.sai import (IO unlock)
+	useFs                 bool            // io/file surface used: emit sa_std/io/file/fs.sai import (IO unlock)
+	useIo                 bool            // io surface used: emit sa_std/io/io.sai import (IO unlock)
+	useStringSai          bool            // string surface used: emit sa_std/string/string/string.sai import (Contains unlock)
+	useVecPacked          bool            // bulk Vec<u8> append used: emit sa_std/vec_packed.sla import (scan-opt 49743)
+	needDirEntry          bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
+	needFileInfo          bool            // synthesised __gosla_file_info struct used (Stat unlock)
+	errVars               map[string]bool // locals holding a lowered (T, error) code (0 == nil)
+	inMain                bool            // current function is main (os.Exit lowers to return)
+	needArgs              bool            // emit __gosla_os_args (os.Args used)
+	needHexVal            bool            // emit __gosla_hexval (JSON \u escapes)
+	needStrContains       bool            // emit __gosla_str_contains
+	needStrIndex          bool            // emit __gosla_str_index
+	needStrIndexFrom      bool            // emit __gosla_str_index_from (Index(hay[pos:], n), low-wall 50710)
+	needStrFromBytes      bool            // emit __gosla_str_from_bytes (string([]byte) bulk, low-wall 50710)
+	needStrToLower        bool            // emit __gosla_str_to_lower
+	needStrIndexMaybeFold bool            // emit __gosla_str_index_maybe_fold (52059)
+	needBytesContains     bool            // emit __gosla_bytes_contains
+	needBytesIndexByte    bool            // emit __gosla_bytes_index_byte
+	needStrLess           bool            // emit __gosla_str_less
+	needPathBase          bool            // emit __gosla_path_base
+	needI64Str            bool            // emit __gosla_i64_str
+	needConcat            map[int]bool    // emit __gosla_str_concatN for flattened + chains (scan-opt 49743)
+	strVars               map[string]bool // locals currently holding Str values (vs native String)
+	strTargets            map[string]bool // locals that must hold Str from their first binding (pre-scan)
+	loopContinue          []string        // one entry per loop; range loops carry an increment
+	tmpSeq                int
+	sourceNames           map[string]bool // reserve source identifiers when naming temporaries
+	funcDecls             map[*types.Func]*ast.FuncDecl
+	scopes                []goScope                   // goroutine/channel lifetime scopes (emit_chan.go)
+	fnBase                int                         // scopes index where the current function starts
+	fnRetStr              bool                        // current function's single result is string-typed (declared Str)
+	readViews             map[types.Object]*readView  // ReadFile vars fused into borrowed Str views (51999)
+	lowerViews            map[types.Object]*lowerView // ToLower vars fused into fold-index (52059)
 
 	needScopedChanMem bool // explicit slot-cleanup dependency under a bare block
 	bareBlockDepth    int  // SLA's macro-import inference does not walk bare blocks
@@ -642,6 +644,7 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 	if fn.Body != nil {
 		e.strTargets = e.scanStrTargets(fn.Body)
 		e.readViews = e.scanReadViews(fn.Body)
+		e.lowerViews = e.scanLowerViews(fn.Body)
 	}
 	// I2 (G4): a string result is declared Str, so return expressions
 	// are converted via strExpr in the ReturnStmt case below.

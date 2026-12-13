@@ -446,6 +446,47 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		}
 		return e.refuse(st.Pos(), "multiple assignment not yet supported")
 	}
+	// Lower-view fusion (52059): hay = src / hay = strings.ToLower(src)
+	// where hay is a lowerView binds the source header and sets the
+	// fold flag instead of materialising the lowered copy.
+	if len(st.Lhs) == 1 && len(st.Rhs) == 1 && (st.Tok == token.DEFINE || st.Tok == token.ASSIGN) {
+		if id, ok := st.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+			obj := e.info.Defs[id]
+			if obj == nil {
+				obj = e.info.Uses[id]
+			}
+			if lv := e.lowerViews[obj]; lv != nil {
+				rhs := ast.Unparen(st.Rhs[0])
+				fold := false
+				srcExpr := rhs
+				if c, ok := rhs.(*ast.CallExpr); ok && e.isPkgSel(c.Fun, "strings", "ToLower") && len(c.Args) == 1 {
+					fold = true
+					srcExpr = ast.Unparen(c.Args[0])
+				}
+				// Header copy, not a move: the source stays live
+				// for printing (sagrep prints original lines).
+				v, err := e.strExpr(srcExpr)
+				if err != nil {
+					return err
+				}
+				if srcID, ok := srcExpr.(*ast.Ident); ok && e.strVars[srcID.Name] {
+					v = fmt.Sprintf("Str { ptr: %s.ptr, len: %s.len }", srcID.Name, srcID.Name)
+				}
+				e.strVars[id.Name] = true
+				e.bind(id.Name, v, st.Tok == token.DEFINE)
+				if lv.flagVar == "" {
+					lv.flagVar = e.tmp()
+				}
+				if !lv.declared {
+					e.line("let %s: bool = %v;", lv.flagVar, fold)
+					lv.declared = true
+				} else {
+					e.line("%s = %v;", lv.flagVar, fold)
+				}
+				return nil
+			}
+		}
+	}
 	rhs := st.Rhs[0]
 	lhs := st.Lhs[0]
 	if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
