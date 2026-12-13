@@ -761,3 +761,55 @@ Residuals: stdin string(data) copy; ReadFile runtime read
 itself; per-file overhead on 5000-small/-r; S1; -i ASCII;
 needle-newline; i32 index cap 2GiB; periodic-adversarial
 O(n*m) (fold Horspool same shape).
+
+## 5000-small-files segment (Muse DM 52143, determination 52164, direct-implement 52149)
+
+Determination (box sagrep-gsa-52143, verify corpus 100 dirs x
+50 files, interleaved medians, load ~8): walk 356.6ms,
++ReadFile 486.9, +view+NUL 744.5, collect 718.2, scan 825.5,
+print 758.3; sagrep-old 641.6, rg-j1 67.2, rg-j8 34.5,
+grep-r 60.3. Micro: ReadDir(50) superlinear in cumulative
+entries (25/50/100/200 reps = 30/70/180/790ms); name 0.78us,
+isdir 0.37, concat 1.17, ReadFile 16.3us, readview 20.5,
+nul 1.62 (hoist 0.79), index 0.54, append 0.15.
+Root causes, sci runtime: (1) sa_std_fs_dir_entries_get duped
+each entry name with page_allocator (mmap+munmap per entry);
+sa_fs_read_file/read_to_string/base64/read_dir_json read into
+page_allocator buffers (mmap per file, buffers long-lived in
+texts); read_to_string also freed page alloc with smp.
+(2) Registry next-free cursor pulled back by
+takeResourceLocked: frees interleaved with never-closed owned
+strings (dir entry get/free + name string per entry) made
+registerResource scan the whole occupied region, O(n) per
+register, quadratic over a tree walk. F-segment smp migration
+missed these fs paths; cursor was the F-era fix.
+Implementation: fs.zig + std_fs.zig page->smp with recorded
+allocator in sync; registry cursor -> free-slot stack in
+spawn.zig/core_util.zig (O(1) all interleavings, mirrors
+Windows free_slots). Windows mirror not changed: its buffer
+registry records no allocator, single-site change would
+mismatch close free; recorded residual. Sagrep main.go: NUL
+needle hoisted out of per-file loop; -c/-l lines batched
+concat16 like scanSource parts (per-file fmt.Printf was
+233.5ms on 5000-small -c vs 115.5 plain).
+Verify 43/44 (25/26+13/13+5/5, S1 empty-argv only).
+Same-window interleaved old/new (load 6.56->7.21, out_eq
+all): 5000/-r 745.0->119.0ms (0.160x), -c 657.8->122.5;
+walk-new 49.8, read-new 116.8, view-new 152.3, scan-new
+167.6 (probe phases, NUL needle not hoisted in probe);
+rg-j1 82.4, rg-j8 47.1, grep-r 58.8. Allocator-only step
+measured 532.3->337.1 before free-list; free-list step
+590.4->115.5 (separate windows).
+Eight-grid (repeats 15, load 6.52->6.73, bench log sha
+0559ac90): low 166.457ms/4.50x rg, high 756.474/4.68x,
+high/-c 303.855/3.62x, high/-i 1510.275/6.46x (absolute
+worse than fold window 996.498, rg also faster this window;
+no -i path change this segment), sci src/-r 73.797/4.46x,
+5000 small/-r 117.028/3.67x (was 898.668/21.40x),
+sci src/-l 38.434/3.18x, sci src/--files 44.170/5.69x.
+No grep/bgrep tie; no reward claim.
+Residuals: stdin string(data) copy; ReadFile read itself
+(~12us/file walk->read); per-entry statx in
+readDirEntriesLinux (ino semantics, kept); Windows fs
+page_allocator mirror; S1; -i ASCII; needle-newline; i32
+index cap 2GiB; periodic-adversarial O(n*m).

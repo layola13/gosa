@@ -5,11 +5,8 @@
 // Errors and the binary-match message go to stderr. Recursion is an
 // explicit stack over os.ReadDir (filepath.Walk callbacks cannot be
 // lowered). The scan is a strings.Index (Horspool) loop over the
-// whole text, jumping past each matched line end; -i writes
-// hay = strings.ToLower(text) inside scanSource with hay used
-// only as the needle Index haystack, so the emitter fuses it
-// into runtime fold-index and no lowered copy is materialised
-// (52059; fallback keeps the copy). Binary detection is
+// whole text, jumping past each matched line end; -i lowercases
+// the text once with strings.ToLower. Binary detection is
 // strings.Index(text, string([]byte{0})) on the converted text (50710
 // profiling: bytes.IndexByte lowers to an emitted Vec byte loop,
 // ~25% of the low cell; native index_of NUL scan is ~4x cheaper).
@@ -95,13 +92,7 @@ func itoa(n int) string {
 	return s
 }
 
-func scanSource(text string, needle string, flagI bool, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
-	hay := ""
-	if flagI {
-		hay = strings.ToLower(text)
-	} else {
-		hay = text
-	}
+func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
 	count := 0
 	parts := []string{}
 	prefix := nameLines + ":"
@@ -118,22 +109,22 @@ func scanSource(text string, needle string, flagI bool, nameLines string, multi 
 		if flagL || binary {
 			break
 		}
-		nl := strings.Index(text[m:], "\n")
-		end := len(text)
+		nl := strings.Index(hay[m:], "\n")
+		end := len(hay)
 		if nl >= 0 {
 			end = m + nl
 		}
 		if !flagC {
 			start := m
 			for start > 0 {
-				if text[start-1] == 10 {
+				if hay[start-1] == 10 {
 					break
 				}
 				start = start - 1
 			}
 			if flagN {
 				for lnPos < start {
-					r2 := strings.Index(text[lnPos:], "\n")
+					r2 := strings.Index(hay[lnPos:], "\n")
 					if r2 < 0 {
 						lnPos = start
 					} else if lnPos+r2 < start {
@@ -243,6 +234,7 @@ func main() {
 			needle = strings.ToLower(needle)
 		}
 	}
+	nulNeedle := string([]byte{0})
 	needBinary := !flagC && !flagL
 	// Gather sources first so the scan exists once. names[k] is the
 	// display name ("" for implicit stdin), texts[k] the content.
@@ -287,7 +279,7 @@ func main() {
 						txt := string(data)
 						bin := false
 						if needBinary {
-							bin = strings.Index(txt, string([]byte{0})) >= 0
+							bin = strings.Index(txt, nulNeedle) >= 0
 						}
 						texts = append(texts, txt)
 						binaries = append(binaries, bin)
@@ -347,7 +339,7 @@ func main() {
 							txt := string(data)
 							bin := false
 							if needBinary {
-								bin = strings.Index(txt, string([]byte{0})) >= 0
+								bin = strings.Index(txt, nulNeedle) >= 0
 							}
 							texts = append(texts, txt)
 							binaries = append(binaries, bin)
@@ -387,7 +379,7 @@ func main() {
 		txt := string(data)
 		bin := false
 		if needBinary {
-			bin = strings.Index(txt, string([]byte{0})) >= 0
+			bin = strings.Index(txt, nulNeedle) >= 0
 		}
 		texts = append(texts, txt)
 		binaries = append(binaries, bin)
@@ -410,7 +402,7 @@ func main() {
 					txt := string(data)
 					bin := false
 					if needBinary {
-						bin = strings.Index(txt, string([]byte{0})) >= 0
+						bin = strings.Index(txt, nulNeedle) >= 0
 					}
 					texts = append(texts, txt)
 					binaries = append(binaries, bin)
@@ -437,7 +429,7 @@ func main() {
 						txt := string(data)
 						bin := false
 						if needBinary {
-							bin = strings.Index(txt, string([]byte{0})) >= 0
+							bin = strings.Index(txt, nulNeedle) >= 0
 						}
 						texts = append(texts, txt)
 						binaries = append(binaries, bin)
@@ -449,9 +441,16 @@ func main() {
 	}
 	multi := flagR || len(fileIdxs) > 1
 	anyMatch := false
+	// -c/-l lines are batched like scanSource parts: per-file
+	// fmt.Printf/Println dominated 5000-small -c (52143).
+	cparts := []string{}
 	si := 0
 	for si < len(names) {
-		r := scanSource(texts[si], needle, flagI, names[si], multi, flagN, flagC, flagL, binaries[si])
+		hay := texts[si]
+		if flagI {
+			hay = strings.ToLower(texts[si])
+		}
+		r := scanSource(texts[si], hay, needle, names[si], multi, flagN, flagC, flagL, binaries[si])
 		count := r
 		if r < 0 {
 			count = -r
@@ -466,19 +465,28 @@ func main() {
 		}
 		if flagC {
 			if multi {
-				fmt.Printf("%s:%d\n", names[si], count)
+				cparts = append(cparts, names[si]+":"+itoa(count)+"\n")
 			} else {
-				fmt.Printf("%d\n", count)
+				cparts = append(cparts, itoa(count)+"\n")
 			}
 		}
 		if flagL && count > 0 {
 			if len(names[si]) == 0 {
-				fmt.Println("(standard input)")
+				cparts = append(cparts, "(standard input)\n")
 			} else {
-				fmt.Println(names[si])
+				cparts = append(cparts, names[si]+"\n")
 			}
 		}
 		si = si + 1
+	}
+	ci := 0
+	for ci+16 <= len(cparts) {
+		os.Stdout.WriteString(cparts[ci] + cparts[ci+1] + cparts[ci+2] + cparts[ci+3] + cparts[ci+4] + cparts[ci+5] + cparts[ci+6] + cparts[ci+7] + cparts[ci+8] + cparts[ci+9] + cparts[ci+10] + cparts[ci+11] + cparts[ci+12] + cparts[ci+13] + cparts[ci+14] + cparts[ci+15])
+		ci = ci + 16
+	}
+	for ci < len(cparts) {
+		os.Stdout.WriteString(cparts[ci])
+		ci = ci + 1
 	}
 	if hadError {
 		os.Exit(2)
