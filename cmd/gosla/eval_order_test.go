@@ -1603,6 +1603,31 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			},
 		},
 		{
+			// ReadFile view fusion (51999): string(data) with data
+			// dead after conversion emits a borrowed Str view over
+			// the runtime read buffer, no Vec/string copies.
+			name:   "readfile_view",
+			source: "package main\nimport (\"fmt\"; \"os\"; \"strings\")\nfunc main() { data, _ := os.ReadFile(\"main.go\"); txt := string(data); fmt.Println(len(txt) > 0); fmt.Println(strings.Index(txt, \"package\")) }\n",
+			wantInSLA: []string{
+				"let txt = Str { ptr:",
+			},
+		},
+		{
+			name:   "readfile_view_err",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { d, _ := os.ReadFile(\"no-such-file-51999\"); t := string(d); fmt.Println(len(t)) }\n",
+			wantInSLA: []string{
+				"let t = Str { ptr:",
+			},
+		},
+		{
+			// Fallback: data used after conversion keeps the copy.
+			name:   "readfile_view_fallback",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { d, _ := os.ReadFile(\"main.go\"); t := string(d); fmt.Println(len(t) > 0); fmt.Println(len(d) > 0) }\n",
+			wantInSLA: []string{
+				"__gosla_str_from_bytes(d)",
+			},
+		},
+		{
 			name:   "string_bytes_bulk",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { b := []byte{104, 105, 0, 33}; fmt.Println(len(string(b))); fmt.Println(strings.Index(string(b), string([]byte{0}))) }\n",
 			wantInSLA: []string{

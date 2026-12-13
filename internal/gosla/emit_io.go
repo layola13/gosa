@@ -411,7 +411,11 @@ func (e *emitter) assignIOCall(st *ast.AssignStmt, kind ioKind, c *ast.CallExpr)
 	e.line("let %s: i32 = 0;", errTmp)
 	switch kind {
 	case ioReadFile:
-		if err := e.emitReadFile(st, c, valID.Name, errName, define, errTmp); err != nil {
+		valObj := e.info.Defs[valID]
+		if valObj == nil {
+			valObj = e.info.Uses[valID]
+		}
+		if err := e.emitReadFile(st, c, valID.Name, valObj, errName, define, errTmp); err != nil {
 			return err
 		}
 	case ioReadAllStdin:
@@ -482,10 +486,93 @@ func (e *emitter) bindStrTemp(x ast.Expr) (string, error) {
 // (scan-opt 49743: the old str_byte_at push loop ran ~18MB/s,
 // 5.47s/100MB; bulk copy measures 0.23s/100MB); on Err the code is
 // kept and b stays empty.
-func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
+// readView is a ReadFile variable fused into a borrowed Str view
+// (51999): ptrVar/lenVar name the hidden stash variables emitReadFile
+// fills from the runtime read buffer; stringConv renders the view.
+type readView struct {
+	ptrVar string
+	lenVar string
+}
+
+// scanReadViews finds []byte variables whose sole producer is one
+// os.ReadFile assignment and whose sole use is one string(data)
+// conversion, with no other occurrence in the function. For those,
+// both bulk copies (read buffer -> Vec -> string) are elided: the
+// conversion emits a borrowed Str view over the runtime read buffer,
+// which the emitter never frees (same lifetime as today; the string
+// is immutable and data is dead, so Go's copy is unobservable in safe
+// code — the same elision the Go compiler applies to string([]byte)
+// in comparisons). Anything else (extra uses, reassignment, closure
+// capture, multiple conversions) keeps the copying path.
+func (e *emitter) scanReadViews(body *ast.BlockStmt) map[types.Object]*readView {
+	occ := map[types.Object]int{}
+	defs := map[types.Object]int{}
+	convs := map[types.Object]int{}
+	litDepth := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			litDepth++
+			return true
+		case nil:
+			// Inspect calls f(nil) after children; FuncLit exit is
+			// not distinguishable here, so litDepth only grows:
+			// candidates after any closure in the function are
+			// conservatively skipped.
+			return true
+		case *ast.Ident:
+			if obj := e.info.Defs[n]; obj != nil {
+				occ[obj]++
+			} else if obj := e.info.Uses[n]; obj != nil {
+				occ[obj]++
+			}
+		case *ast.AssignStmt:
+			if litDepth == 0 && len(n.Rhs) == 1 && len(n.Lhs) == 2 {
+				if c, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
+					if kind, ok := e.classifyIOCall(c); ok && kind == ioReadFile {
+						if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
+							obj := e.info.Defs[id]
+							if obj == nil {
+								obj = e.info.Uses[id]
+							}
+							if obj != nil {
+								defs[obj]++
+							}
+						}
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if litDepth == 0 && len(n.Args) == 1 {
+				if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && id.Name == "string" {
+					if _, isConv := e.info.Uses[id].(*types.TypeName); isConv {
+						if arg, ok := ast.Unparen(n.Args[0]).(*ast.Ident); ok {
+							if obj := e.info.Uses[arg]; obj != nil {
+								convs[obj]++
+							}
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	out := map[types.Object]*readView{}
+	for obj, d := range defs {
+		if d == 1 && convs[obj] == 1 && occ[obj] == 2 {
+			out[obj] = &readView{}
+		}
+	}
+	return out
+}
+
+func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName string, valObj types.Object, errName string, define bool, errTmp string) error {
 	e.useFs = true
 	e.useStr = true
-	e.useVecPacked = true
+	rv := e.readViews[valObj]
+	if rv == nil {
+		e.useVecPacked = true
+	}
 	ptr, length, err := e.ioPathStr(c.Args[0])
 	if err != nil {
 		return err
@@ -493,6 +580,16 @@ func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName, err
 	res := e.tmp()
 	e.line("let %s: Result<u64, i32> = sa_fs_read_file(%s, %s, 1099511627776);", res, ptr, length)
 	e.bindVec(valName, "u8", define)
+	if rv != nil {
+		// View fusion: stash the buffer header for stringConv; the
+		// Vec stays empty (never read — scanReadViews proved it).
+		// On the Err arm the stash keeps the empty-string header,
+		// matching Go's string(nil) == "".
+		rv.ptrVar = e.tmp()
+		rv.lenVar = e.tmp()
+		e.line("let %s: u64 = STR_PTR(\"\") as u64;", rv.ptrVar)
+		e.line("let %s: u64 = 0;", rv.lenVar)
+	}
 	h := e.tmp()
 	e.line("match %s {", res)
 	e.ind++
@@ -502,7 +599,12 @@ func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName, err
 	e.line("let %s: u64 = sa_fs_read_buffer_len(%s);", blen, h)
 	bptr := e.tmp()
 	e.line("let %s = sa_fs_read_buffer_data(%s);", bptr, h)
-	e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", valName, valName, bptr, blen)
+	if rv != nil {
+		e.line("%s = %s;", rv.lenVar, blen)
+		e.line("%s = %s as u64;", rv.ptrVar, bptr)
+	} else {
+		e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", valName, valName, bptr, blen)
+	}
 	e.ind--
 	e.line("},")
 	et := e.tmp()

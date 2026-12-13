@@ -953,6 +953,18 @@ func (e *emitter) stringConv(x ast.Expr, pos token.Pos) (string, error) {
 	switch u := at.Underlying().(type) {
 	case *types.Slice:
 		if b, ok := u.Elem().Underlying().(*types.Basic); ok && b.Kind() == types.Uint8 {
+			// ReadFile view fusion (51999): string(data) where data
+			// is a scanReadViews variable emits a borrowed Str view
+			// over the runtime read buffer; both bulk copies (into
+			// the Vec, then into the string) are elided. The scan
+			// proved data has no other use, so the copy Go would
+			// make is unobservable in safe code.
+			if id, ok := ast.Unparen(x).(*ast.Ident); ok {
+				if rv := e.readViews[e.info.Uses[id]]; rv != nil && rv.ptrVar != "" {
+					e.useStr = true
+					return fmt.Sprintf("Str { ptr: %s, len: %s }", rv.ptrVar, rv.lenVar), nil
+				}
+			}
 			v, err := e.expr(x)
 			if err != nil {
 				return "", err

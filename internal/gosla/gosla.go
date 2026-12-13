@@ -63,6 +63,7 @@ type emitter struct {
 	scopes             []goScope // goroutine/channel lifetime scopes (emit_chan.go)
 	fnBase             int       // scopes index where the current function starts
 	fnRetStr           bool      // current function's single result is string-typed (declared Str)
+	readViews          map[types.Object]*readView // ReadFile vars fused into borrowed Str views (51999)
 
 	needScopedChanMem bool // explicit slot-cleanup dependency under a bare block
 	bareBlockDepth    int  // SLA's macro-import inference does not walk bare blocks
@@ -640,6 +641,7 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 	// would change the variable's type mid-function.
 	if fn.Body != nil {
 		e.strTargets = e.scanStrTargets(fn.Body)
+		e.readViews = e.scanReadViews(fn.Body)
 	}
 	// I2 (G4): a string result is declared Str, so return expressions
 	// are converted via strExpr in the ReturnStmt case below.
