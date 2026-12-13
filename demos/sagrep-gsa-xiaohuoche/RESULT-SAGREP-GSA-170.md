@@ -658,3 +658,48 @@ higher on several cells (load window + sci src corpus now
 Residuals: periodic-adversarial O(n*m) (Two-Way not in
 scope), ReadFile + string(data) copy now dominate low cell,
 S1, -i ASCII, needle-newline, i32 index cap 2GiB.
+
+## string(data) de-copy segment (DM 51999, determination 52013, approval 52019)
+
+Layer probe first (DM 51985/51996, interleaved medians per rep):
+low10 read 14.7 / +string(data) 31.1 / +Index 35.8ms; low100
+215.4 / 492.0 / 585.0ms. Copies = 84-87% of scan total,
+string(data) alone ~46-47%, Index only 13-16%.
+Determination: emitter-layer fusion, no sci change, no main.go
+change. scanReadViews pre-scans each function: a []byte var with
+exactly one os.ReadFile producer, exactly one string(data)
+conversion, and no other occurrence fuses — emitReadFile stashes
+the runtime read-buffer header (ptr/len) and skips the Vec
+extend_packed copy; stringConv emits Str { ptr, len } borrowed
+view over the buffer (emitter never frees it; data dead + string
+immutable, so Go's copy is unobservable in safe code; precedent
+__gosla_os_args Str view). Err arm keeps empty-string header
+(string(nil)==""). Any other shape (extra uses, reassignment,
+closure, multiple conversions) keeps __gosla_str_from_bytes
+copy. stdin io.ReadAll has no runtime buffer to borrow; its
+string(data) keeps the copy (residual). Sagrep: all 3 file sites
+fused, 2 stdin sites unchanged.
+Probes: p_view.go (elide binary/NUL/invalid-UTF8, err-empty,
+fallback use-after, fallback two-conversions, loop-retained
+views) output identical to go run oracle; .sla shows view at
+elide sites, copy at fallback sites. Native oracle cases
+readfile_view / readfile_view_err / readfile_view_fallback added
+to TestStrIndexNativeOracle, PASS incl native legs (58s); plain go test ./cmd/... ./internal/... PASS (88s).
+Verify 43/44 (25/26+13/13+5/5, S1 empty-argv only).
+Same-window interleaved old/new (load 9.13->10.78, avail 11G,
+out_eq all): low10 97.3->20.9ms (0.214x, rg 10.9), low100
+1041.5->244.3 (0.235x, rg 46.1), low100 -c 1108.9->208.7
+(0.188x), low100 -i 1735.2->976.5 (0.563x; ToLower copy remains).
+Eight-grid (repeats 15, load 7.64->13.83, avail 12G, bench log
+sha 92b2c545): low 203.558ms/4.63x rg, high 987.536/4.59x,
+high/-c 386.899/3.91x, high/-i 2239.605/6.46x, sci src/-r
+180.210/7.12x, 5000 small/-r 950.118/20.87x, sci src/-l
+112.210/5.11x, sci src/--files 98.237/8.49x. Vs Horspool grid
+ratios 17.32/9.92/10.82/9.58/6.55/16.26/5.18/3.72: low/high/-c/-i
+much better; 5000/-r and --files ratios worse only because rg
+absolutes ran far faster this window (sagrep absolutes 950 vs
+4503ms and 98 vs 299ms, both faster).
+Residuals: stdin string(data) copy; -i ToLower full copy now the
+biggest -i wall; ReadFile runtime read itself; per-file overhead
+on 5000-small/-r; S1; -i ASCII; needle-newline; i32 index cap
+2GiB; periodic-adversarial O(n*m).

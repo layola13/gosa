@@ -13,7 +13,16 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	switch ex := x.(type) {
 	case *ast.BasicLit:
 		switch ex.Kind {
-		case token.INT, token.STRING:
+		case token.INT:
+			return ex.Value, nil
+		case token.STRING:
+			// Low-wall 50710: SLA string literals do not share
+			// Go's \xNN/\uNNNN/octal escapes ("\x00" measured
+			// len 3, "\xff" InvalidUtf8); emitting them verbatim
+			// silently mistranslates. Refuse loudly instead.
+			if !slaStringLiteralOK(ex.Value) {
+				return "", e.refuse(x.Pos(), "string literal escape not supported in SLA literal (\\x, \\u, \\U and octal escapes mistranslate; build the bytes with string([]byte{...}))")
+			}
 			return ex.Value, nil
 		case token.CHAR:
 			// Rune literal: fold to its code point (Go rune literal).
@@ -38,6 +47,12 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 				}
 				return "", e.refuse(x.Pos(), "unsupported constant %q (only int/bool/string constants fold)", ex.Name)
 			}
+		}
+		// IO unlock: a lowered error value is an i32 code; only the
+		// == nil / != nil comparison (handled in BinaryExpr before the
+		// operands render) may read it.
+		if e.isErrIdent(ex) {
+			return "", e.refuse(x.Pos(), "error value %q cannot be used here; only == nil / != nil comparisons are supported (the error lowers to an i32 code)", ex.Name)
 		}
 		switch ex.Name {
 		case "true", "false", "nil":
@@ -98,7 +113,37 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 		// string concatenation: emit a str_concat call on the Str
 		// surface (str.sla, landed sa_plugin_sla 433288cc). Both
 		// operands are converted at the call site; the result is Str.
+		// Scan-opt 49743: left-nested chains of 3+ operands flatten
+		// into one __gosla_str_concatN bulk-extend build (nested
+		// str_concat measured ~172us/op vs ~40us/op flattened at
+		// 5000 reps); arity capped at 16, longer chains nest.
 		if ex.Op == token.ADD && (e.isString(e.info.TypeOf(ex.X)) || e.isString(e.info.TypeOf(ex.Y))) {
+			ops := []ast.Expr{}
+			cur := ast.Expr(ex)
+			for len(ops) < 15 {
+				be, ok := cur.(*ast.BinaryExpr)
+				if !ok || be.Op != token.ADD || !e.isString(e.info.TypeOf(be)) {
+					break
+				}
+				ops = append([]ast.Expr{be.Y}, ops...)
+				cur = be.X
+			}
+			ops = append([]ast.Expr{cur}, ops...)
+			if len(ops) >= 3 {
+				parts := make([]string, len(ops))
+				for i, op := range ops {
+					p, err := e.strExpr(op)
+					if err != nil {
+						return "", err
+					}
+					parts[i] = p
+				}
+				if e.needConcat == nil {
+					e.needConcat = map[int]bool{}
+				}
+				e.needConcat[len(ops)] = true
+				return fmt.Sprintf("__gosla_str_concat%d(%s)", len(ops), strings.Join(parts, ", ")), nil
+			}
 			l, err := e.strExpr(ex.X)
 			if err != nil {
 				return "", err
@@ -151,6 +196,22 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 				return fmt.Sprintf("(str_compare(%s, %s) >= 0)", l, r), nil
 			}
 		}
+		// IO unlock: err == nil / err != nil lowers to a comparison
+		// of the i32 error code against 0. Intercept before the
+		// operands render, so the error ident never reaches the
+		// Ident case (which refuses every other use).
+		if ex.Op == token.EQL || ex.Op == token.NEQ {
+			op := "=="
+			if ex.Op == token.NEQ {
+				op = "!="
+			}
+			if id := asErrIdent(e, ex.X); id != "" && isNilIdent(ex.Y) {
+				return fmt.Sprintf("(%s %s 0)", id, op), nil
+			}
+			if id := asErrIdent(e, ex.Y); id != "" && isNilIdent(ex.X) {
+				return fmt.Sprintf("(%s %s 0)", id, op), nil
+			}
+		}
 		l, err := e.expr(ex.X)
 		if err != nil {
 			return "", err
@@ -172,6 +233,18 @@ func (e *emitter) expr(x ast.Expr) (string, error) {
 	case *ast.SliceExpr:
 		return e.sliceExpr(ex)
 	case *ast.SelectorExpr:
+		// IO unlock: os.Args lowers to the argv helper call.
+		if e.isOsArgs(x) {
+			e.needArgs = true
+			e.needHexVal = true
+			return "__gosla_os_args()", nil
+		}
+		if e.isPkgSel(x, "os", "Stdin") {
+			return "", e.refuse(x.Pos(), "os.Stdin is only supported as the argument of io.ReadAll")
+		}
+		if e.isPkgSel(x, "os", "Stderr") || e.isPkgSel(x, "os", "Stdout") {
+			return "", e.refuse(x.Pos(), "os.Stderr/os.Stdout are only supported as fmt.Fprint/Fprintln/Fprintf writers or WriteString receivers")
+		}
 		// G3: a StarExpr base is field access through a pointer,
 		// not a whole-value deref: (*p).b is proven (r45/r49,
 		// s-g3m2), so it renders directly and bypasses the
@@ -657,6 +730,25 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 		return fmt.Sprintf("%s { %s }", named.Obj().Name(), strings.Join(parts, ", ")), nil
 	case *types.Array:
 		return e.arrayLiteral(ex, u, false)
+	case *types.Slice:
+		// IO unlock: a slice literal in expression position (e.g.
+		// bytes.Contains([]byte{0, 65}, ...)) binds to a temp via
+		// the same Vec::new()+push lowering bindValue uses, then the
+		// temp is the value. Only side-effect-free elements may take
+		// this path: the binding lines run before the enclosing
+		// statement, so an element with side effects would evaluate
+		// out of Go order. Anything else stays a positioned refusal
+		// (bind the literal first).
+		for _, elt := range ex.Elts {
+			if !e.pureExpr(elt) {
+				return "", e.refuse(ex.Pos(), "bind this slice literal before using it in an expression (its elements are not side-effect-free)")
+			}
+		}
+		tmp := e.tmp()
+		if err := e.emitSliceLit(tmp, ex, true); err != nil {
+			return "", err
+		}
+		return tmp, nil
 	default:
 		return "", e.refuse(ex.Pos(), "composite literal of %T not yet supported", t.Underlying())
 	}
@@ -664,6 +756,28 @@ func (e *emitter) compositeLit(ex *ast.CompositeLit, canBind bool) (string, erro
 
 func (e *emitter) call(c *ast.CallExpr) (string, error) {
 	if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+		// IO unlock: package-qualified selectors. A local variable
+		// shadowing a package name resolves to *types.Var, not
+		// *types.PkgName, so the dispatch below never fires for it.
+		if pkg, ok := sel.X.(*ast.Ident); ok {
+			if _, isPkg := e.info.Uses[pkg].(*types.PkgName); isPkg {
+				if v, handled, err := e.callIOSelector(c, pkg.Name, sel.Sel.Name); handled {
+					return v, err
+				}
+				// (T, error) calls in non-assignment position: only
+				// the `v, err := ...` lowering supports them.
+				if kind, ok := e.classifyIOCall(c); ok {
+					switch kind {
+					case ioReadFile, ioReadAllStdin, ioAtoi, ioReadDir, ioStat:
+						return "", e.refuse(c.Pos(), "%s.%s is only supported in assignment position (v, err := ...)", pkg.Name, sel.Sel.Name)
+					case ioWalk:
+						return "", e.refuse(c.Pos(), "filepath.%s is not yet supported (Walk callbacks cannot be lowered: the SLA language does not pass closures as function arguments; recurse with os.ReadDir instead)", sel.Sel.Name)
+					case ioReadAll:
+						return "", e.refuse(c.Pos(), "io.ReadAll is only supported for os.Stdin in this segment")
+					}
+				}
+			}
+		}
 		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" && sel.Sel.Name == "Println" {
 			if len(c.Args) != 1 {
 				return "", e.refuse(c.Pos(), "fmt.Println with %d args not yet supported", len(c.Args))
@@ -696,6 +810,11 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 		}
 		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" && sel.Sel.Name == "Printf" {
 			return e.fmtPrintf(c)
+		}
+		// ReadDir/Stat/stderr unlock: method calls on lowered
+		// DirEntry/FileInfo values and os.Stderr/os.Stdout.
+		if v, handled, err := e.callValueMethod(c, sel); handled {
+			return v, err
 		}
 		return "", e.refuse(c.Pos(), "unsupported selector call")
 	}
@@ -834,12 +953,25 @@ func (e *emitter) stringConv(x ast.Expr, pos token.Pos) (string, error) {
 	switch u := at.Underlying().(type) {
 	case *types.Slice:
 		if b, ok := u.Elem().Underlying().(*types.Basic); ok && b.Kind() == types.Uint8 {
+			// ReadFile view fusion (51999): string(data) where data
+			// is a scanReadViews variable emits a borrowed Str view
+			// over the runtime read buffer; both bulk copies (into
+			// the Vec, then into the string) are elided. The scan
+			// proved data has no other use, so the copy Go would
+			// make is unobservable in safe code.
+			if id, ok := ast.Unparen(x).(*ast.Ident); ok {
+				if rv := e.readViews[e.info.Uses[id]]; rv != nil && rv.ptrVar != "" {
+					e.useStr = true
+					return fmt.Sprintf("Str { ptr: %s, len: %s }", rv.ptrVar, rv.lenVar), nil
+				}
+			}
 			v, err := e.expr(x)
 			if err != nil {
 				return "", err
 			}
 			e.useStr = true
-			return fmt.Sprintf("str_from_bytes_v(%s)", v), nil
+			e.needStrFromBytes = true
+			return fmt.Sprintf("__gosla_str_from_bytes(%s)", v), nil
 		}
 		return "", e.refuse(pos, "string(%s) conversion not yet supported (I3: only []byte)", at)
 	case *types.Basic:

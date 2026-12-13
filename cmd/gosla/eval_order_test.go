@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestIncDecAndStructOrderOracle pins the F1/F2 evaluation-order fixes
@@ -167,6 +170,284 @@ func main() {
 				rest = rest[i+len(fragment):]
 			}
 			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
+
+// runCmdIO runs exe with args/stdin in dir, returning stdout and the
+// process exit code (IO-unlock tests need argv, stdin and exit codes,
+// which the plain oracle harness does not carry).
+func runCmdIO(t *testing.T, dir, exe string, args []string, stdin string) ([]byte, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = dir
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.Bytes(), 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return stdout.Bytes(), ee.ExitCode()
+	}
+	t.Fatalf("%s %v: %v\nstdout: %s\nstderr: %s", exe, args, err, &stdout, &stderr)
+	return nil, -1
+}
+
+func goOracleIO(t *testing.T, dir, source string, args []string, stdin string) ([]byte, int) {
+	t.Helper()
+	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		goBin += ".exe"
+	}
+	// Build first, then run the binary: `go run` masks the program's
+	// exit code (any nonzero exit becomes rc=1 with "exit status N")
+	// and treats a trailing .go argument as another source file.
+	oracle := filepath.Join(dir, "oracle-prog")
+	if out, rc := runCmdIO(t, dir, goBin, []string{"build", "-o", oracle, source}, ""); rc != 0 {
+		t.Fatalf("go build oracle: rc=%d out=%q", rc, out)
+	}
+	return runCmdIO(t, dir, oracle, args, stdin)
+}
+
+// nativeIO mirrors checkNativeOracle, then runs the built program with
+// args/stdin and returns stdout and the exit code.
+func nativeIO(t *testing.T, dir string, args []string, stdin string) ([]byte, int) {
+	t.Helper()
+	if os.Getenv("GOSLA_NATIVE") != "1" {
+		t.Skip("set GOSLA_NATIVE=1 with matching sla, sa and native link tools on PATH")
+	}
+	checkCommand(t, dir, "sla", "check", "main.sla")
+	checkCommand(t, dir, "sla", "build", "main.sla", "--out", "main.sa")
+	checkCommand(t, dir, "sa", "check", "main.sa")
+	exe := "program"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	checkCommand(t, dir, "sa", "build-exe", "main.sa", "--no-incremental", "-o", exe)
+	return runCmdIO(t, dir, filepath.Join(dir, exe), args, stdin)
+}
+
+// TestIOUnlockOracle pins the gosla IO-surface unlock (task 170, Muse DM
+// 49053): os.Args (len/index/range, unicode + JSON-escape args),
+// strings/bytes selectors, os.ReadFile / io.ReadAll(os.Stdin) /
+// strconv.Atoi with (T, error), and os.Exit codes. Each case compares
+// the built program's stdout AND exit code with the Go oracle run with
+// the same argv/stdin.
+func TestIOUnlockOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		args      []string
+		stdin     string
+		wantInSLA []string
+	}{
+		{
+			name:   "args_len_index",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { args := os.Args; fmt.Println(len(args)); fmt.Println(args[1]); fmt.Println(args[2]) }\n",
+			args:   []string{"hello", "b c"},
+			wantInSLA: []string{
+				"let args = __gosla_os_args();",
+				"fn __gosla_os_args() -> Vec<Str> {",
+				"sa_env_args_json()",
+			},
+		},
+		{
+			name:   "args_range",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { args := os.Args; for i, a := range args { if i == 1 { fmt.Println(a) } } }\n",
+			args:   []string{"first", "second"},
+			wantInSLA: []string{
+				"let args = __gosla_os_args();",
+			},
+		},
+		{
+			name:   "args_range_direct",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { for i, a := range os.Args { if i == 2 { fmt.Println(a) } } }\n",
+			args:   []string{"one", "two"},
+			wantInSLA: []string{
+				"__gosla_os_args();",
+			},
+		},
+		{
+			name:   "args_unicode_escapes",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { args := os.Args; fmt.Println(args[1]); fmt.Println(args[2]); fmt.Println(args[3]); fmt.Println(args[4]); fmt.Println(args[5]) }\n",
+			args:   []string{"héllo", "a\"b", "back\\slash", "x\x01y", "😀"},
+			wantInSLA: []string{
+				"__gosla_os_args()",
+			},
+		},
+		{
+			name:   "strings_helpers",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"hello\", \"ell\")); fmt.Println(strings.ToLower(\"AbC\")); fmt.Println(strings.Index(\"hello\", \"l\")) }\n",
+			wantInSLA: []string{
+				"__gosla_str_contains(",
+				"__gosla_str_to_lower(",
+				"__gosla_str_index(",
+			},
+		},
+		{
+			name:   "strings_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"hello\", \"\")); fmt.Println(strings.Contains(\"\", \"x\")); fmt.Println(strings.Index(\"hello\", \"z\")); fmt.Println(strings.Index(\"\", \"\")); fmt.Println(strings.ToLower(\"ABC-XYZ\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_index",
+				"fn __gosla_str_contains",
+				"fn __gosla_str_to_lower",
+			},
+		},
+		{
+			name:   "bytes_helpers",
+			source: "package main\nimport (\"bytes\"; \"fmt\")\nfunc main() { fmt.Println(bytes.Contains([]byte{0, 65, 0}, []byte{65})); fmt.Println(bytes.IndexByte([]byte{0, 65}, 0)) }\n",
+			wantInSLA: []string{
+				"__gosla_bytes_contains(",
+				"__gosla_bytes_index_byte(",
+			},
+		},
+		{
+			name:   "bytes_edges",
+			source: "package main\nimport (\"bytes\"; \"fmt\")\nfunc main() { fmt.Println(bytes.Contains([]byte{1, 2, 3}, []byte{})); fmt.Println(bytes.IndexByte([]byte{1, 2, 3}, 9)); fmt.Println(bytes.Contains([]byte{}, []byte{1})) }\n",
+			wantInSLA: []string{
+				"fn __gosla_bytes_contains",
+				"fn __gosla_bytes_index_byte",
+			},
+		},
+		{
+			name:   "readfile_ok",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, err := os.ReadFile(\"main.go\"); if err != nil { fmt.Println(\"err\"); return }; fmt.Println(len(b)) }\n",
+			wantInSLA: []string{
+				"Result<u64, i32>",
+				"sa_fs_read_file(",
+			},
+		},
+		{
+			name:   "readfile_missing",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, err := os.ReadFile(\"nope.txt\"); if err != nil { fmt.Println(\"missing\") }; fmt.Println(len(b)) }\n",
+			wantInSLA: []string{
+				"sa_fs_read_file(",
+			},
+		},
+		{
+			name:   "readfile_discard",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, _ := os.ReadFile(\"main.go\"); fmt.Println(len(b)) }\n",
+			wantInSLA: []string{
+				"sa_fs_read_file(",
+			},
+		},
+		{
+			name:   "readfile_assign",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, _ := os.ReadFile(\"main.go\"); fmt.Println(len(b)); b, _ = os.ReadFile(\"main.go\"); fmt.Println(len(b)) }\n",
+			wantInSLA: []string{
+				"sa_fs_read_file(",
+			},
+		},
+		{
+			name:   "stdin_readall",
+			source: "package main\nimport (\"fmt\"; \"io\"; \"os\")\nfunc main() { b, _ := io.ReadAll(os.Stdin); fmt.Println(len(b)) }\n",
+			stdin:  "a\r\nb",
+			wantInSLA: []string{
+				"sa_io_stdin();",
+				"sa_io_read(",
+			},
+		},
+		{
+			name:   "stdin_readall_err",
+			source: "package main\nimport (\"fmt\"; \"io\"; \"os\")\nfunc main() { data, err := io.ReadAll(os.Stdin); if err == nil { fmt.Println(len(data)) } }\n",
+			stdin:  "xyz",
+			wantInSLA: []string{
+				"sa_io_read(",
+			},
+		},
+		{
+			name:   "atoi_ok",
+			source: "package main\nimport (\"fmt\"; \"strconv\")\nfunc main() { n, err := strconv.Atoi(\"42\"); if err == nil { fmt.Println(n) } }\n",
+			wantInSLA: []string{
+				"str_len(",
+				"9223372036854775807",
+			},
+		},
+		{
+			name:   "atoi_neg",
+			source: "package main\nimport (\"fmt\"; \"strconv\")\nfunc main() { n, err := strconv.Atoi(\"-17\"); if err == nil { fmt.Println(n) } }\n",
+			wantInSLA: []string{
+				"str_len(",
+			},
+		},
+		{
+			name:   "atoi_bad",
+			source: "package main\nimport (\"fmt\"; \"strconv\")\nfunc main() { n, err := strconv.Atoi(\"4x\"); if err != nil { fmt.Println(\"bad\") }; fmt.Println(n) }\n",
+			wantInSLA: []string{
+				"str_len(",
+			},
+		},
+		{
+			name:   "atoi_range",
+			source: "package main\nimport (\"fmt\"; \"strconv\")\nfunc main() { n, err := strconv.Atoi(\"99999999999999999999\"); if err != nil { fmt.Println(\"range\") }; fmt.Println(n) }\n",
+			wantInSLA: []string{
+				"9223372036854775807",
+			},
+		},
+		{
+			name:   "exit_code",
+			source: "package main\nimport \"os\"\nfunc main() { os.Exit(3) }\n",
+			wantInSLA: []string{
+				"return (3 as i32);",
+			},
+		},
+		{
+			// Dead code after os.Exit is not emitted: emitting it
+			// starts a basic block with no terminator and the .sa
+			// codegen rejects it (FallthroughForbidden, r9 probe).
+			name:   "exit_dead_code",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { os.Exit(1); fmt.Println(\"unreachable\") }\n",
+			wantInSLA: []string{
+				"return (1 as i32);",
+			},
+		},
+		{
+			// ReadFile inside a loop, path variable reused after the
+			// call: the path temp must header-copy (a let-bind moves
+			// the variable -> UseAfterMove) and the Result match in
+			// a loop needs the result.sa macro import
+			// (UndefinedMacro RESULT_NEW_OK otherwise). r11 probe.
+			name:   "readfile_loop_reuse",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { names := []string{}; i := 1; for i < len(os.Args) { name := os.Args[i]; data, err := os.ReadFile(name); if err != nil { fmt.Printf(\"missing %s\\n\", name) } else { names = append(names, name); fmt.Printf(\"%s %d\\n\", name, len(data)) }; i = i + 1 }; fmt.Println(len(names)) }\n",
+			args:   []string{"main.go", "nope.txt"},
+			wantInSLA: []string{
+				"@import \"sa_std/core/result/result.sa\"",
+				"sa_fs_read_file(",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			wantOut, wantRC := goOracleIO(t, dir, path, tc.args, tc.stdin)
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) {
+				gotOut, gotRC := nativeIO(t, dir, tc.args, tc.stdin)
+				if gotRC != wantRC {
+					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
+				}
+				if !bytes.Equal(gotOut, wantOut) {
+					t.Errorf("native stdout = %q, Go stdout = %q", gotOut, wantOut)
+				}
+			})
 		})
 	}
 }
@@ -922,6 +1203,467 @@ func main() {
 				rest = rest[i+len(fragment):]
 			}
 			t.Run("native", func(t *testing.T) { checkNativeOracle(t, dir, oracle) })
+		})
+	}
+}
+
+// runCmdIOErr is runCmdIO plus captured stderr (stderr-surface tests
+// compare all three: stdout, stderr, exit code).
+func runCmdIOErr(t *testing.T, dir, exe string, args []string, stdin string) ([]byte, []byte, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = dir
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.Bytes(), stderr.Bytes(), 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return stdout.Bytes(), stderr.Bytes(), ee.ExitCode()
+	}
+	t.Fatalf("%s %v: %v\nstdout: %s\nstderr: %s", exe, args, err, &stdout, &stderr)
+	return nil, nil, -1
+}
+
+func goOracleIOErr(t *testing.T, dir, source string, args []string, stdin string) ([]byte, []byte, int) {
+	t.Helper()
+	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		goBin += ".exe"
+	}
+	oracle := filepath.Join(dir, "oracle-prog")
+	if out, rc := runCmdIO(t, dir, goBin, []string{"build", "-o", oracle, source}, ""); rc != 0 {
+		t.Fatalf("go build oracle: rc=%d out=%q", rc, out)
+	}
+	return runCmdIOErr(t, dir, oracle, args, stdin)
+}
+
+func nativeIOErr(t *testing.T, dir string, args []string, stdin string) ([]byte, []byte, int) {
+	t.Helper()
+	if os.Getenv("GOSLA_NATIVE") != "1" {
+		t.Skip("set GOSLA_NATIVE=1 with matching sla, sa and native link tools on PATH")
+	}
+	checkCommand(t, dir, "sla", "check", "main.sla")
+	checkCommand(t, dir, "sla", "build", "main.sla", "--out", "main.sa")
+	checkCommand(t, dir, "sa", "check", "main.sa")
+	exe := "program"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	checkCommand(t, dir, "sa", "build-exe", "main.sa", "--no-incremental", "-o", exe)
+	return runCmdIOErr(t, dir, filepath.Join(dir, exe), args, stdin)
+}
+
+// TestReadDirStderrContainsOracle pins the ReadDir/Walk + stderr +
+// native Contains unlock (task 170, Muse DM 49444): os.ReadDir with
+// Name/IsDir sorted by filename, os.Stat Name/Size/IsDir,
+// fmt.Fprint/Fprintln/Fprintf to os.Stderr/os.Stdout and
+// WriteString, and the Horspool strings/bytes Contains/Index.
+// Stdout, stderr and exit code all compare against the Go oracle.
+func TestReadDirStderrContainsOracle(t *testing.T) {
+	fixture := func(t *testing.T, dir string) {
+		t.Helper()
+		sub := filepath.Join(dir, "fixture", "sub")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"zfile.txt", "afile.go", "mfile"} {
+			if err := os.WriteFile(filepath.Join(dir, "fixture", name), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cases := []struct {
+		name      string
+		source    string
+		args      []string
+		setup     func(t *testing.T, dir string)
+		wantInSLA []string
+	}{
+		{
+			name:   "readdir_sorted",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"fixture\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()); fmt.Println(e.IsDir()) }; fmt.Println(len(es)) }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"struct __gosla_dir_entry {",
+				"sa_fs_read_dir_entries(",
+				"__gosla_str_less(",
+			},
+		},
+		{
+			name:   "readdir_missing",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"nope\"); if err != nil { fmt.Println(\"missing\") }; fmt.Println(len(es)) }\n",
+			wantInSLA: []string{
+				"sa_fs_read_dir_entries(",
+			},
+		},
+		{
+			name:   "readdir_file",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"main.go\"); if err != nil { fmt.Println(\"notdir\") }; fmt.Println(len(es)) }\n",
+			wantInSLA: []string{
+				"sa_fs_read_dir_entries(",
+			},
+		},
+		{
+			name:   "readdir_index",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, _ := os.ReadDir(\"fixture\"); fmt.Println(es[0].Name()); fmt.Println(es[len(es)-1].Name()) }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"sa_fs_read_dir_entries(",
+			},
+		},
+		{
+			name:   "stat_file",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { info, err := os.Stat(\"main.go\"); if err != nil { fmt.Println(\"err\"); return }; fmt.Println(info.Name()); fmt.Println(info.IsDir()); fmt.Println(info.Size() > 0) }\n",
+			wantInSLA: []string{
+				"struct __gosla_file_info {",
+				"sa_fs_metadata(",
+			},
+		},
+		{
+			name:   "stat_dir_trailing_slash",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { info, err := os.Stat(\"fixture/\"); if err != nil { fmt.Println(\"err\"); return }; fmt.Println(info.Name()); fmt.Println(info.IsDir()) }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"sa_fs_metadata(",
+				"__gosla_path_base(",
+			},
+		},
+		{
+			name:   "stat_missing",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { _, err := os.Stat(\"nope.txt\"); if err != nil { fmt.Println(\"missing\") } }\n",
+			wantInSLA: []string{
+				"sa_fs_metadata(",
+			},
+		},
+		{
+			name:   "fprintln_stderr",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintln(os.Stderr, \"oops\", 42, true); fmt.Println(\"out\") }\n",
+			wantInSLA: []string{
+				"sa_io_stderr();",
+				"sa_io_write_all(",
+			},
+		},
+		{
+			name:   "fprintf_stderr",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintf(os.Stderr, \"bad %s %d %%\\n\", \"x\", 7); fmt.Fprintf(os.Stderr, \"neg %d\\n\", 0-13) }\n",
+			wantInSLA: []string{
+				"sa_io_stderr();",
+				"__gosla_i64_str(",
+			},
+		},
+		{
+			name:   "fprint_spacing",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprint(os.Stderr, 1, 2); fmt.Fprint(os.Stderr, \"a\", \"b\"); fmt.Fprint(os.Stderr, 3, \"c\"); fmt.Fprintln(os.Stderr) }\n",
+			wantInSLA: []string{
+				"sa_io_write_all(",
+			},
+		},
+		{
+			name:   "writestring_stderr",
+			source: "package main\nimport \"os\"\nfunc main() { os.Stderr.WriteString(\"direct\\n\") }\n",
+			wantInSLA: []string{
+				"sa_io_stderr();",
+			},
+		},
+		{
+			name:   "fprintln_stdout",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintln(os.Stdout, \"via stdout\", 9) }\n",
+			wantInSLA: []string{
+				"sa_io_stdout();",
+			},
+		},
+		{
+			name:   "contains_horspool_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"aaaa\", \"aaab\")); fmt.Println(strings.Contains(\"aaaa\", \"aaa\")); fmt.Println(strings.Index(\"hello world\", \"wor\")); fmt.Println(strings.Index(\"hello\", \"h\")); fmt.Println(strings.Contains(\"abc\", \"abcd\")); fmt.Println(strings.Contains(\"\", \"\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_index",
+				"sa_string_index_of(",
+			},
+		},
+		{
+			name:   "bytes_contains_edges",
+			source: "package main\nimport (\"bytes\"; \"fmt\")\nfunc main() { fmt.Println(bytes.Contains([]byte{1, 2, 3, 2, 3}, []byte{2, 3})); fmt.Println(bytes.Contains([]byte{1, 2, 3}, []byte{3, 1})); fmt.Println(bytes.Contains([]byte{9}, []byte{9})) }\n",
+			wantInSLA: []string{
+				"fn __gosla_bytes_contains",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			wantOut, wantErr, wantRC := goOracleIOErr(t, dir, path, tc.args, "")
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) {
+				gotOut, gotErr, gotRC := nativeIOErr(t, dir, tc.args, "")
+				if gotRC != wantRC {
+					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
+				}
+				if !bytes.Equal(gotOut, wantOut) {
+					t.Errorf("native stdout = %q, Go stdout = %q", gotOut, wantOut)
+				}
+				if !bytes.Equal(gotErr, wantErr) {
+					t.Errorf("native stderr = %q, Go stderr = %q", gotErr, wantErr)
+				}
+			})
+		})
+	}
+}
+
+// TestScanOptOracle covers the scan-opt emitter changes (task 170,
+// Muse DM 49811): bulk ReadFile/ReadDir-name copy via
+// sa_vec_u8_extend_packed, bulk-copy ToLower, array skip tables in
+// the Index/Contains helpers, and flattened string + chains.
+func TestScanOptOracle(t *testing.T) {
+	fixture := func(t *testing.T, dir string) {
+		t.Helper()
+		sub := filepath.Join(dir, "fixture", "sub")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixture", "data.txt"), []byte("AbC\x00xYz\nsecond LINE\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixture", "empty.txt"), []byte{}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name      string
+		source    string
+		args      []string
+		setup     func(t *testing.T, dir string)
+		wantInSLA []string
+	}{
+		{
+			name:   "readfile_bulk",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, err := os.ReadFile(\"fixture/data.txt\"); if err != nil { fmt.Println(\"err\"); return }; s := 0; for _, c := range b { s = s + int(c) }; fmt.Println(len(b)); fmt.Println(s); fmt.Println(string(b)) }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"sa_vec_u8_extend_packed(",
+			},
+		},
+		{
+			name:   "readfile_empty",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { b, err := os.ReadFile(\"fixture/empty.txt\"); if err != nil { fmt.Println(\"err\"); return }; fmt.Println(len(b)) }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"sa_vec_u8_extend_packed(",
+			},
+		},
+		{
+			name:   "tolower_bulk",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.ToLower(\"AbC XYz 09 !@\")); fmt.Println(strings.ToLower(\"\")); fmt.Println(strings.ToLower(\"already lower\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_to_lower",
+				"sa_vec_u8_extend_packed(out, STR_PTR(s) as ptr, str_len(s))",
+			},
+		},
+		{
+			name:   "index_native",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"aaaaab\", \"aab\")); fmt.Println(strings.Index(\"abcabc\", \"cabc\")); fmt.Println(strings.Contains(\"xyz\", \"yz\")) }\n",
+			wantInSLA: []string{
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
+			},
+		},
+		{
+			name:   "bytes_contains_array_skip",
+			source: "package main\nimport (\"bytes\"; \"fmt\")\nfunc main() { fmt.Println(bytes.Contains([]byte{5, 5, 5, 6}, []byte{5, 6})); fmt.Println(bytes.IndexByte([]byte{5, 0, 6}, 0)) }\n",
+			wantInSLA: []string{
+				"let skip: [u64; 256] = [nn as u64; 256];",
+			},
+		},
+		{
+			name:   "concat3_flattened",
+			source: "package main\nimport \"fmt\"\nfunc main() { a := \"work\"; b := \"unit-07.c\"; fmt.Println(a + \"/\" + b); fmt.Println(\"x\" + \"y\" + \"z\") }\n",
+			wantInSLA: []string{
+				"__gosla_str_concat3(",
+				"fn __gosla_str_concat3",
+			},
+		},
+		{
+			name:   "concat5_mixed_operands",
+			source: "package main\nimport \"fmt\"\nfunc tag() string { return \"T\" }\nfunc main() { a := \"a\"; fmt.Println(a + \"-\" + tag() + \"-\" + \"z\"); s := a + \"1\" + \"2\" + \"3\" + \"4\"; fmt.Println(s) }\n",
+			wantInSLA: []string{
+				"__gosla_str_concat5(",
+				"fn __gosla_str_concat5",
+			},
+		},
+		{
+			name:   "concat2_stays_str_concat",
+			source: "package main\nimport \"fmt\"\nfunc main() { a := \"pre\"; fmt.Println(a + \"fix\") }\n",
+			wantInSLA: []string{
+				"str_concat(",
+			},
+		},
+		{
+			name:   "readdir_names_bulk",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"fixture\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()) } }\n",
+			setup:  fixture,
+			wantInSLA: []string{
+				"sa_vec_u8_extend_packed(",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			wantOut, wantErr, wantRC := goOracleIOErr(t, dir, path, tc.args, "")
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) {
+				gotOut, gotErr, gotRC := nativeIOErr(t, dir, tc.args, "")
+				if gotRC != wantRC {
+					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
+				}
+				if !bytes.Equal(gotOut, wantOut) {
+					t.Errorf("native stdout = %q, Go stdout = %q", gotOut, wantOut)
+				}
+				if !bytes.Equal(gotErr, wantErr) {
+					t.Errorf("native stderr = %q, Go stderr = %q", gotErr, wantErr)
+				}
+			})
+		})
+	}
+}
+
+// TestStrIndexNativeOracle pins the DM 50249 Index segment:
+// __gosla_str_index delegates to the native sa_string_index_of for
+// all needles (the emitted Horspool helper probed every byte via
+// the str_byte_at extern). Edge shapes compare against Go oracle.
+func TestStrIndexNativeOracle(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		wantInSLA []string
+	}{
+		{
+			name:   "index_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"hello\", \"\")); fmt.Println(strings.Index(\"\", \"x\")); fmt.Println(strings.Index(\"hi\", \"hello\")); fmt.Println(strings.Index(\"hello\", \"lo\")); fmt.Println(strings.Index(\"hello\", \"z\")); fmt.Println(strings.Index(\"aaaa\", \"aa\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_index",
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
+			},
+		},
+		{
+			name:   "contains_via_native_index",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"needle-xyz\", \"dle-x\")); fmt.Println(strings.Contains(\"needle-xyz\", \"dle-y\")); fmt.Println(strings.Contains(\"abc\", \"\")) }\n",
+			wantInSLA: []string{
+				"fn __gosla_str_contains",
+				"return __gosla_str_index(hay, needle) >= 0;",
+			},
+		},
+		{
+			name:   "index_loop_scan",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"ab needle cd needle ef\"; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], \"needle\"); if rel < 0 { break }; n = n + 1; pos = pos + rel + 6 }; fmt.Println(n); fmt.Println(pos) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index_from(Str",
+				"fn __gosla_str_index_from",
+				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64)",
+			},
+		},
+		{
+			name:   "index_from_edges",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"hello hello\"; fmt.Println(strings.Index(hay[3:], \"lo\")); fmt.Println(strings.Index(hay[6:], \"hello\")); fmt.Println(strings.Index(hay[11:], \"x\")); fmt.Println(strings.Index(hay[11:], \"\")); fmt.Println(strings.Contains(hay[6:], \"hello\")); fmt.Println(strings.Contains(hay[7:], \"hello\")) }\n",
+			wantInSLA: []string{
+				"__gosla_str_index_from(Str",
+			},
+		},
+		{
+			// ReadFile view fusion (51999): string(data) with data
+			// dead after conversion emits a borrowed Str view over
+			// the runtime read buffer, no Vec/string copies.
+			name:   "readfile_view",
+			source: "package main\nimport (\"fmt\"; \"os\"; \"strings\")\nfunc main() { data, _ := os.ReadFile(\"main.go\"); txt := string(data); fmt.Println(len(txt) > 0); fmt.Println(strings.Index(txt, \"package\")) }\n",
+			wantInSLA: []string{
+				"let txt = Str { ptr:",
+			},
+		},
+		{
+			name:   "readfile_view_err",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { d, _ := os.ReadFile(\"no-such-file-51999\"); t := string(d); fmt.Println(len(t)) }\n",
+			wantInSLA: []string{
+				"let t = Str { ptr:",
+			},
+		},
+		{
+			// Fallback: data used after conversion keeps the copy.
+			name:   "readfile_view_fallback",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { d, _ := os.ReadFile(\"main.go\"); t := string(d); fmt.Println(len(t) > 0); fmt.Println(len(d) > 0) }\n",
+			wantInSLA: []string{
+				"__gosla_str_from_bytes(d)",
+			},
+		},
+		{
+			name:   "string_bytes_bulk",
+			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { b := []byte{104, 105, 0, 33}; fmt.Println(len(string(b))); fmt.Println(strings.Index(string(b), string([]byte{0}))) }\n",
+			wantInSLA: []string{
+				"__gosla_str_from_bytes(",
+				"fn __gosla_str_from_bytes",
+				"sa_vec_u8_extend_from_vec(buf, &data, 0, len(data) as u64)",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSemanticInput(t, dir, "main.go", tc.source)
+			wantOut, wantErr, wantRC := goOracleIOErr(t, dir, path, nil, "")
+			sla := emitSemanticInput(t, path, filepath.Join(dir, "main.sla"))
+			rest := sla
+			for _, fragment := range tc.wantInSLA {
+				i := strings.Index(rest, fragment)
+				if i < 0 {
+					t.Errorf("missing or out-of-order %q in emitted SLA:\n%s", fragment, sla)
+					break
+				}
+				rest = rest[i+len(fragment):]
+			}
+			t.Run("native", func(t *testing.T) {
+				gotOut, gotErr, gotRC := nativeIOErr(t, dir, nil, "")
+				if gotRC != wantRC {
+					t.Errorf("native rc = %d, Go rc = %d", gotRC, wantRC)
+				}
+				if !bytes.Equal(gotOut, wantOut) {
+					t.Errorf("native stdout = %q, Go stdout = %q", gotOut, wantOut)
+				}
+				if !bytes.Equal(gotErr, wantErr) {
+					t.Errorf("native stderr = %q, Go stderr = %q", gotErr, wantErr)
+				}
+			})
 		})
 	}
 }
