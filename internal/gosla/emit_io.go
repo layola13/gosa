@@ -1308,6 +1308,30 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 			e.useStr = true
 			handle := e.tmp()
 			e.line("let %s: u64 = %s();", handle, accessor)
+			// 52726 high print concat: WriteString(a+b+...+z) with
+			// 3+ operands fuses into __gosla_write_concatN, which
+			// extends one Vec<u8> and writes it directly, skipping
+			// the str_from_bytes_v copy + registry round-trip the
+			// __gosla_str_concatN result paid before WriteString.
+			// Arity capped at 64; longer chains keep the leftmost
+			// remainder as one nested concat operand.
+			if ops, ok := e.flattenConcatChain(c.Args[0], 64); ok {
+				parts := make([]string, len(ops))
+				for i, op := range ops {
+					v, err := e.strExpr(op)
+					if err != nil {
+						return "", true, err
+					}
+					parts[i] = v
+				}
+				if e.needWriteConcat == nil {
+					e.needWriteConcat = map[int]bool{}
+				}
+				e.needWriteConcat[len(ops)] = true
+				rc := e.tmp()
+				e.line("let %s: i32 = __gosla_write_concat%d(%s, %s);", rc, len(ops), handle, strings.Join(parts, ", "))
+				return "", true, nil
+			}
 			v, err := e.strExpr(c.Args[0])
 			if err != nil {
 				return "", true, err
@@ -1499,6 +1523,57 @@ func (e *emitter) emitHelpers() {
 			e.sb.WriteString(strConcatHelper(n))
 		}
 	}
+	for n := 3; n <= 64; n++ {
+		if e.needWriteConcat[n] {
+			e.useStr = true
+			e.useVec = true
+			e.useVecPacked = true
+			e.useIo = true
+			e.sb.WriteString(writeConcatHelper(n))
+		}
+	}
+}
+
+// flattenConcatChain splits a left-nested string + chain into its
+// operands, keeping at most cap operands (the leftmost remainder
+// stays one nested operand). ok=false below 3 operands.
+func (e *emitter) flattenConcatChain(x ast.Expr, cap int) ([]ast.Expr, bool) {
+	be, ok := x.(*ast.BinaryExpr)
+	if !ok || be.Op != token.ADD || !e.isString(e.info.TypeOf(be)) {
+		return nil, false
+	}
+	ops := []ast.Expr{}
+	cur := ast.Expr(be)
+	for len(ops) < cap-1 {
+		inner, ok := cur.(*ast.BinaryExpr)
+		if !ok || inner.Op != token.ADD || !e.isString(e.info.TypeOf(inner)) {
+			break
+		}
+		ops = append([]ast.Expr{inner.Y}, ops...)
+		cur = inner.X
+	}
+	ops = append([]ast.Expr{cur}, ops...)
+	if len(ops) < 3 {
+		return nil, false
+	}
+	return ops, true
+}
+
+// writeConcatHelper renders __gosla_write_concatN for fused
+// WriteString + chains (52726): one bulk-extend Vec<u8> build,
+// written straight to the stream handle; no Str materialization.
+func writeConcatHelper(n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nfn __gosla_write_concat%d(handle: u64", n)
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, ", s%d: Str", i)
+	}
+	b.WriteString(") -> i32 {\n    let buf: Vec<u8> = Vec::new();\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "    buf = sa_vec_u8_extend_packed(buf, STR_PTR(s%d) as ptr, str_len(s%d));\n", i, i)
+	}
+	b.WriteString("    return sa_io_write_all(handle, VEC_AS_PTR(buf), len(buf) as u64);\n}\n")
+	return b.String()
 }
 
 // strConcatHelper renders __gosla_str_concatN for flattened string

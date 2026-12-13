@@ -1518,6 +1518,31 @@ func TestScanOptOracle(t *testing.T) {
 			},
 		},
 		{
+			name:   "write_concat3_fused",
+			source: "package main\nimport \"os\"\nfunc main() { a := \"work\"; b := \"unit-07.c\"; os.Stdout.WriteString(a + \"/\" + b + \"\\n\"); os.Stderr.WriteString(\"e\" + \"r\" + \"r\\n\") }\n",
+			wantInSLA: []string{
+				"__gosla_write_concat4(",
+				"__gosla_write_concat3(",
+				"fn __gosla_write_concat3",
+				"fn __gosla_write_concat4",
+				"sa_io_write_all(handle, VEC_AS_PTR(buf), len(buf) as u64)",
+			},
+		},
+		{
+			name:   "write_concat_empty_operands",
+			source: "package main\nimport \"os\"\nfunc main() { e := \"\"; os.Stdout.WriteString(e + e + e); os.Stdout.WriteString(\"x\" + e + \"y\\n\") }\n",
+			wantInSLA: []string{
+				"__gosla_write_concat3(",
+			},
+		},
+		{
+			name:   "write_concat2_stays_piece",
+			source: "package main\nimport \"os\"\nfunc main() { a := \"pre\"; os.Stdout.WriteString(a + \"fix\\n\") }\n",
+			wantInSLA: []string{
+				"str_concat(",
+			},
+		},
+		{
 			name:   "readdir_names_bulk",
 			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"fixture\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()) } }\n",
 			setup:  fixture,
