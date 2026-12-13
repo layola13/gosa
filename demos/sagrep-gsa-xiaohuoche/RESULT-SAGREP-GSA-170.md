@@ -866,3 +866,62 @@ per-entry statx + sort + name dupe); high print concat16;
 stdin string(data) copy; ReadFile read itself; Windows fs
 page_allocator mirror; S1; -i ASCII; needle-newline; i32
 index cap 2GiB; periodic-adversarial O(n*m).
+
+## high print concat segment (Muse morning ruling 52726, determination DM 52805)
+
+gsa --files+walk accepted; next wall high print concat.
+Determination: box heavily contended all morning (load
+6->26, rg-high inflated ~7x vs calm window), absolutes
+unusable, deltas directional; layer from 52295 calm-window
+decomposition stands: print flush concat16 ~217ms of
+584ms (37%), parts append ~36ms, scan Index pair 346.9.
+Probe p_det (100MB high, 625k hits, interleaved medians,
+load 8->22): scan 2314, parts 3096, concatonly 1998,
+print16 2236, print1 2153, chunk256 2243, direct 2201,
+sagrep-old 4206, rg 687. Per-line WriteString (625k
+syscalls) not worse than print16: concat construction is
+syscall-scale. Findings: string accumulator shape refused
+by SLA checker (LoopConditionalConsume); helper taking
+[]string deep-copies the Vec per call (625k-part probe ran
+minutes until inlined).
+Implementation: emitter WriteString(a+b+...+z), 3-64
+operands, fuses into __gosla_write_concatN(handle, ops):
+one Vec<u8> bulk-extend of all operands, written straight
+via sa_io_write_all(handle, VEC_AS_PTR(buf), len(buf)),
+skipping the str_from_bytes_v copy + registry round-trip
+the __gosla_str_concatN result paid before WriteString.
+Longer chains keep leftmost remainder as one nested
+concat operand; 2-operand stays str_concat piece.
+Sagrep main.go print path flushes every 64 parts as one
+64-chain during scan (one syscall per 64 lines, parts Vec
+stays small); remainder concat16 batches; -c/-l/--files
+concat16 sites eat the fusion automatically. Native
+oracle cases write_concat3_fused,
+write_concat_empty_operands, write_concat2_stays_piece.
+Plain go test ./cmd/gosla PASS (307s; native subtests
+skip without GOSLA_NATIVE, native path proven by
+sagrep-new verify + high cmp below).
+Verify 43/44 (S1 empty-argv only; harness SPEC-FAIL line
+is S1). High output byte-equal old vs new (cmp, 625000
+lines).
+Eight-grid same-window old/new (repeats 15, load
+8.45->5.93, absolutes inflated ~5-7x vs calm window;
+old/new ratios are the signal): low 720.993->797.239
+(noise; -j1 991.536->878.045), high 4623.610->3622.964
+(0.784x, rg ratio 3.55x->2.78x), high/-c
+1805.803->1797.686 (unchanged, no print), high/-i
+8613.408->7086.280 (0.823x), sci src/-r
+301.783->312.673, 5000 small/-r 574.025->514.942,
+sci src/-l 191.408->190.131, sci src/--files
+21.433->86.888 (load spike; interleaved recheck load
+8.2->10.9: old median 88.37/min 9.64, new 27.30/10.92,
+no regression; high recheck 3209.47->2411.08, 0.751x).
+No grep/bgrep tie; no reward claim.
+Residuals: scan Index pair is now the high wall
+(needle+newline Index ~347ms calm-window); concat still
+copies once into Vec (writev extern would remove it,
+sci runtime change, not done); Fprint string operand not
+fused; --files walk itself; stdin string(data) copy;
+ReadFile read itself; Windows fs page_allocator mirror;
+S1; -i ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m).
