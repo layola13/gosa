@@ -5,8 +5,11 @@
 // Errors and the binary-match message go to stderr. Recursion is an
 // explicit stack over os.ReadDir (filepath.Walk callbacks cannot be
 // lowered). The scan is a strings.Index (Horspool) loop over the
-// whole text, jumping past each matched line end; -i lowercases
-// the text once with strings.ToLower. Binary detection is
+// whole text, jumping past each matched line end; -i writes
+// hay = strings.ToLower(text) inside scanSource with hay used
+// only as the needle Index haystack, so the emitter fuses it
+// into runtime fold-index and no lowered copy is materialised
+// (52059; fallback keeps the copy). Binary detection is
 // strings.Index(text, string([]byte{0})) on the converted text (50710
 // profiling: bytes.IndexByte lowers to an emitted Vec byte loop,
 // ~25% of the low cell; native index_of NUL scan is ~4x cheaper).
@@ -92,7 +95,13 @@ func itoa(n int) string {
 	return s
 }
 
-func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
+func scanSource(text string, needle string, flagI bool, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
+	hay := ""
+	if flagI {
+		hay = strings.ToLower(text)
+	} else {
+		hay = text
+	}
 	count := 0
 	parts := []string{}
 	prefix := nameLines + ":"
@@ -109,22 +118,22 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 		if flagL || binary {
 			break
 		}
-		nl := strings.Index(hay[m:], "\n")
-		end := len(hay)
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
 		if nl >= 0 {
 			end = m + nl
 		}
 		if !flagC {
 			start := m
 			for start > 0 {
-				if hay[start-1] == 10 {
+				if text[start-1] == 10 {
 					break
 				}
 				start = start - 1
 			}
 			if flagN {
 				for lnPos < start {
-					r2 := strings.Index(hay[lnPos:], "\n")
+					r2 := strings.Index(text[lnPos:], "\n")
 					if r2 < 0 {
 						lnPos = start
 					} else if lnPos+r2 < start {
@@ -442,11 +451,7 @@ func main() {
 	anyMatch := false
 	si := 0
 	for si < len(names) {
-		hay := texts[si]
-		if flagI {
-			hay = strings.ToLower(texts[si])
-		}
-		r := scanSource(texts[si], hay, needle, names[si], multi, flagN, flagC, flagL, binaries[si])
+		r := scanSource(texts[si], needle, flagI, names[si], multi, flagN, flagC, flagL, binaries[si])
 		count := r
 		if r < 0 {
 			count = -r

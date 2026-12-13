@@ -703,3 +703,61 @@ Residuals: stdin string(data) copy; -i ToLower full copy now the
 biggest -i wall; ReadFile runtime read itself; per-file overhead
 on 5000-small/-r; S1; -i ASCII; needle-newline; i32 index cap
 2GiB; periodic-adversarial O(n*m).
+
+## -i ToLower de-copy segment (Muse DM 52059, determination 52080, approval 52082)
+
+Determination (box sagrep-gsa-52059, low10/low100 needle-xyz
+every 1MB, interleaved medians, load 13.5->15.1 avail 9G):
+low100 view 111.6ms, view+plain Index 187.2, +ToLower 1140.6,
+lowerscan 1152.1-1225.0; ToLower alone +1029ms, ~89% of -i
+scan. Emitted fold-Horspool probe (str_byte_at per byte)
+1048.2ms low100, worse than copy on low10 (155.1 vs 111.2):
+extern touch poison. Correction to determination DM 52080:
+the native-ToLower probe numbers were invalid (patch script
+backtick-mangled by shell heredoc, helper unchanged, probe ran
+old code); true native helper via sa_string_to_lower_ascii
+segfaults with naive Str wrap (owned-buffer handle semantics),
+not pursued. Conclusion stood: only sci native fold-index
+de-copies. Muse approved sci fold-index (52082).
+
+Implementation: sci runtime sa_string_index_of_fold (ASCII
+fold both sides, non-ASCII exact, Horspool skip keyed on
+folded needle byte, lookup on folded hay byte; empty-needle /
+from clamp mirror sa_string_index_of) in string.zig + Windows
+mirror w07.zig, exports, sa_std.h, string.sai extern, JS shim
++ name registration (8 files). Gosa emitter lower-view fusion:
+string var whose defs are only alias/ToLower of one source
+(empty-literal init allowed before first def) and whose only
+uses are strings.Index/Contains haystack positions binds the
+source header (header copy, no move) + fold flag instead of
+the lowered copy; Index routes to __gosla_str_index_maybe_fold
+dispatching fold/plain runtime index; any other shape keeps
+the copying path. Sagrep main.go: hay computed inside
+scanSource, used only as needle Index haystack; newline
+Index / walk-back / len on original text (fold-invariant);
+matched lines still print original case.
+
+Probes/tests: p_foldindex.go plain/fold/contains/direct/
+fallback oracle-identical to go run; .sla shows maybe_fold at
+fused sites, copy at fallback. Fuzz 300 random files x
+{-i,-i -c,-i -n} vs GNU grep -F: 0 fails. Native oracle
+cases lower_view_fold / lower_view_mixed / lower_view_fallback
+added to TestStrIndexNativeOracle; plain go test
+./cmd/... ./internal/... PASS (85s; native legs not rerun
+this segment, probe+fuzz+verify cover the native path).
+Verify 43/44 (25/26+13/13+5/5, S1 empty-argv only).
+Same-window interleaved old/new (load 8.45->9.20, out_eq
+all): low10-i 106.4->21.0ms (0.197x, rg 11.3), low100-i
+978.3->183.1 (0.187x, rg 53.4), low100-ci 981.9->147.6
+(0.150x); plain low10 24.4->26.1, low100 164.8->174.6,
+low100-c 177.4->176.7 (no plain regression beyond noise).
+Eight-grid (repeats 15, load 8.73->12.10, bench log sha
+e93dddee): low 202.147ms/3.68x rg, high 981.620/4.82x,
+high/-c 386.725/3.51x, high/-i 996.498/3.45x (was
+2239.605/6.46x), sci src/-r 113.656/5.67x, 5000 small/-r
+898.668/21.40x, sci src/-l 72.650/3.96x, sci src/--files
+118.841/7.37x. No grep/bgrep tie; no reward claim.
+Residuals: stdin string(data) copy; ReadFile runtime read
+itself; per-file overhead on 5000-small/-r; S1; -i ASCII;
+needle-newline; i32 index cap 2GiB; periodic-adversarial
+O(n*m) (fold Horspool same shape).
