@@ -46,7 +46,13 @@
 //     are not function arguments): loud refusal; os.ReadDir enables
 //     recursion in user code.
 //   - os.Stat rides the same metadata family (sa_fs_metadata):
-//     Name/Size/IsDir wired; ModTime/Type/Info refuse loudly.
+//     Name/Size/IsDir wired; ModTime/Mode refuse loudly.
+//   - DirEntry.Type (52243): kind was already stored in the lowered
+//     struct; Type() maps it to Go FileMode type bits in an i64
+//     (regular 0, ModeDir 1<<31, ModeSymlink 1<<27, ModeIrregular
+//     1<<19 for other), FileMode.IsRegular/IsDir read the bits.
+//     Entry names construct directly via sa_string_from_bytes
+//     (one dupe + register) instead of Vec extend + str_from_bytes_v.
 package gosla
 
 import (
@@ -968,10 +974,9 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.line("let %s: u64 = sa_fs_dir_entry_name_len(%s);", nl, eh)
 	kind := e.tmp()
 	e.line("let %s: u32 = sa_fs_dir_entry_kind(%s);", kind, eh)
-	buf := e.tmp()
-	e.line("let %s: Vec<u8> = Vec::new();", buf)
-	e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", buf, buf, np, nl)
-	e.line("%s.push(__gosla_dir_entry { name: str_from_bytes_v(%s), is_dir: %s == 2, kind: %s as i64 });", valName, buf, kind, kind)
+	nh := e.tmp()
+	e.line("let %s: u64 = sa_string_from_bytes(%s as ptr, %s);", nh, np, nl)
+	e.line("%s.push(__gosla_dir_entry { name: Str { ptr: sa_fmt_buffer_data(%s) as u64, len: %s }, is_dir: %s == 2, kind: %s as i64 });", valName, nh, nl, kind, kind)
 	fr := e.tmp()
 	e.line("let %s: i32 = sa_fs_dir_entry_free(%s);", fr, eh)
 	e.line("%s = %s + 1;", i, i)
@@ -1339,8 +1344,46 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 				return "", true, err
 			}
 			return v + ".is_dir", true, nil
+		case "Type":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "DirEntry.Type needs 0 args")
+			}
+			e.needDirEntryType = true
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			return fmt.Sprintf("__gosla_dir_entry_type(%s.kind)", v), true, nil
 		default:
-			return "", true, e.refuse(c.Pos(), "DirEntry.%s is not yet supported (Name and IsDir only)", sel.Sel.Name)
+			return "", true, e.refuse(c.Pos(), "DirEntry.%s is not yet supported (Name, IsDir and Type only)", sel.Sel.Name)
+		}
+	}
+	if isFileModeType(rt) {
+		switch sel.Sel.Name {
+		case "IsRegular":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "FileMode.IsRegular needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			// Type() carries type bits only (no perm bits), so
+			// regular is exactly 0, as in Go.
+			return "(" + v + " == 0)", true, nil
+		case "IsDir":
+			if len(c.Args) != 0 {
+				return "", true, e.refuse(c.Pos(), "FileMode.IsDir needs 0 args")
+			}
+			v, err := e.expr(sel.X)
+			if err != nil {
+				return "", true, err
+			}
+			// ModeDir is the top type bit (1<<31); no other
+			// FileMode bit reaches it.
+			return "(" + v + " >= 2147483648)", true, nil
+		default:
+			return "", true, e.refuse(c.Pos(), "FileMode.%s is not yet supported (IsRegular and IsDir only)", sel.Sel.Name)
 		}
 	}
 	if isFileInfoType(rt) {
@@ -1417,6 +1460,9 @@ func (e *emitter) emitHelpers() {
 	}
 	if e.needStrContains {
 		e.sb.WriteString(helperStrContains)
+	}
+	if e.needDirEntryType {
+		e.sb.WriteString(helperDirEntryType)
 	}
 	if e.needStrToLower {
 		e.useStr = true
@@ -1818,3 +1864,20 @@ func (e *emitter) checkHelperNameCollisions() error {
 	}
 	return nil
 }
+
+// DirEntry.Type (52243): runtime kind (1=file 2=dir 3=symlink
+// 255=other) to Go FileMode type bits.
+const helperDirEntryType = `
+fn __gosla_dir_entry_type(kind: i64) -> i64 {
+    if kind == 1 {
+        return 0;
+    };
+    if kind == 2 {
+        return 2147483648;
+    };
+    if kind == 3 {
+        return 134217728;
+    };
+    return 524288;
+}
+`

@@ -38,6 +38,7 @@ type emitter struct {
 	useStringSai          bool            // string surface used: emit sa_std/string/string/string.sai import (Contains unlock)
 	useVecPacked          bool            // bulk Vec<u8> append used: emit sa_std/vec_packed.sla import (scan-opt 49743)
 	needDirEntry          bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
+	needDirEntryType      bool            // emit __gosla_dir_entry_type (DirEntry.Type, 52243)
 	needFileInfo          bool            // synthesised __gosla_file_info struct used (Stat unlock)
 	errVars               map[string]bool // locals holding a lowered (T, error) code (0 == nil)
 	inMain                bool            // current function is main (os.Exit lowers to return)
@@ -297,6 +298,18 @@ func isFileInfoType(t types.Type) bool {
 		(obj.Pkg().Path() == "io/fs" || obj.Pkg().Path() == "os")
 }
 
+// isFileModeType reports whether t is io/fs.FileMode (os.FileMode is
+// an alias; DirEntry.Type lowers to its type bits in an i64, 52243).
+func isFileModeType(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return false
+	}
+	obj := named.Obj()
+	return obj.Name() == "FileMode" && obj.Pkg() != nil &&
+		(obj.Pkg().Path() == "io/fs" || obj.Pkg().Path() == "os")
+}
+
 // slaType maps a Go type to its SLA annotation; ok=false when unmapped.
 func (e *emitter) slaType(t types.Type) (string, bool) {
 	if t == nil {
@@ -311,6 +324,9 @@ func (e *emitter) slaType(t types.Type) (string, bool) {
 		e.needFileInfo = true
 		e.useStr = true
 		return "__gosla_file_info", true
+	}
+	if isFileModeType(t) {
+		return "i64", true
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:

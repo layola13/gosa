@@ -919,9 +919,9 @@ func TestIOUnlockRefusals(t *testing.T) {
 			fingerprint: "filepath.WalkDir is not yet supported",
 		},
 		{
-			name:        "direntry_type_refuses",
-			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, _ := os.ReadDir(\".\"); fmt.Println(es[0].Type()) }\n",
-			fingerprint: "DirEntry.Type is not yet supported",
+			name:        "filemode_string_refuses",
+			source:      "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, _ := os.ReadDir(\".\"); fmt.Println(es[0].Type().String()) }\n",
+			fingerprint: "FileMode.String is not yet supported",
 		},
 		{
 			name:        "direntry_info_refuses",
