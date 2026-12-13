@@ -813,3 +813,56 @@ Residuals: stdin string(data) copy; ReadFile read itself
 readDirEntriesLinux (ino semantics, kept); Windows fs
 page_allocator mirror; S1; -i ASCII; needle-newline; i32
 index cap 2GiB; periodic-adversarial O(n*m).
+
+## --files + walk segment (Muse DM 52243, determination 52295, direct-implement 52149)
+
+Chosen cell: sci src/--files (worst non-overlapping ratio
+5.69x rg); high deferred (print concat16 ~217ms of 584ms,
+emitter concat limits riskier). Determination (optimized
+ReleaseFast toolchain, load ~4): --files walk 7.68ms,
++path concat 7.55, +readDirOK 8.38, +os.ReadFile per file
+31.97, +fmt.Println 36.61; sagrep-old 33.06, rg-j8 6.76.
+Per-file ReadFile readability test = ~23.6ms, ~71% of the
+cell. Walk itself ~7.1-7.7ms, about rg total; Name/IsDir
+accessors minor. High decomposition recorded for next
+segment: read+view+NUL 103.59, needle Index loop 425.08,
+needle+newline Index pairs 346.94, parts append 616.84,
+print shape 924.17 (probe shapes slower than sagrep 584.20;
+deltas directional), rg 94.80.
+Implementation: emitter wires DirEntry.Type() (kind already
+stored in lowered struct) to __gosla_dir_entry_type mapping
+runtime kind to Go FileMode type bits (file 0, dir ModeDir,
+symlink ModeSymlink, other ModeIrregular); FileMode
+IsRegular (v==0) / IsDir (v>=ModeDir); other FileMode
+methods and FileInfo.Mode refuse loudly. ReadDir entry
+names construct directly via sa_string_from_bytes +
+sa_fmt_buffer_data (Str.ptr is the data pointer, not the
+handle; first attempt segfaulted on that) instead of Vec
+extend + str_from_bytes_v, benefiting -r/-l walks too.
+Sagrep main.go --files: list regular files by kind only,
+readDirOK+ReadFile test removed, lines batched concat16.
+Semantics: symlinks (incl. dir/broken), fifos, other
+non-regular skipped; unreadable regular files now list,
+matching rg --files. Type() oracle probe vs go run equal
+on file/dir/link.txt/linkdir/broken/fifo. Native oracle
+case dir_entry_type added; readdir_names_bulk fragment and
+direntry_type_refuses (now filemode_string_refuses) updated.
+Plain go test PASS.
+Verify 43/44 (25/26+13/13+5/5, S1 empty-argv only).
+Same-window interleaved old/new (load 1.22->1.36, out_eq
+all): sci src/--files 34.08->7.56ms (0.222x), rg-j8 6.78,
+rg-j1 4.27; sci src/-r 67.97->67.03, -l 33.60->32.09
+(name-construct gain within noise vs read cost).
+Eight-grid (repeats 15, load 0.94->1.59): low
+141.714ms/4.73x rg, high 674.989/5.24x, high/-c
+282.864/4.07x, high/-i 1347.565/6.80x, sci src/-r
+67.421/5.82x, 5000 small/-r 104.665/5.76x, sci src/-l
+33.266/3.19x, sci src/--files 7.398/1.05x (was
+44.170/5.69x). Ratios elsewhere worse than prior window
+because rg runs faster at low load; absolutes similar or
+better. No grep/bgrep tie; no reward claim.
+Residuals: --files walk itself (~7ms, ReadDir runtime +
+per-entry statx + sort + name dupe); high print concat16;
+stdin string(data) copy; ReadFile read itself; Windows fs
+page_allocator mirror; S1; -i ASCII; needle-newline; i32
+index cap 2GiB; periodic-adversarial O(n*m).

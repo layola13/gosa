@@ -288,6 +288,9 @@ func main() {
 				fi = fi + 1
 			}
 		}
+		// --files lines batched like -c/-l (per-file Println
+		// was ~10us/line, 52243).
+		fparts := []string{}
 		// Expand directories depth-first. Entries arrive sorted.
 		for stackTop > 0 {
 			stackTop = stackTop - 1
@@ -319,18 +322,16 @@ func main() {
 					if entries[ei].IsDir() {
 						subdirs = append(subdirs, path)
 					} else if flagFiles {
-						// Skip symlinks: dir-symlinks list
-						// as directories, broken symlinks
-						// fail ReadFile (os.Stat is lstat
-						// and os.Readlink is not wired, so
-						// there is no direct symlink test;
-						// unreadable files are skipped too).
-						if !readDirOK(path) {
-							data, ferr := os.ReadFile(path)
-							_ = data
-							if ferr == nil {
-								fmt.Println(path)
-							}
+						// List regular files only, by DirEntry
+						// kind: symlinks (incl. dir/broken),
+						// fifos and other non-regular entries
+						// are skipped, unreadable regular
+						// files list (rg --files parity).
+						// The old readDirOK+ReadFile test read
+						// every file in full (52243: 71% of
+						// the --files cell).
+						if entries[ei].Type().IsRegular() {
+							fparts = append(fparts, path+"\n")
 						}
 					} else {
 						data, ferr := os.ReadFile(path)
@@ -365,6 +366,15 @@ func main() {
 			}
 		}
 		if flagFiles {
+			fi2 := 0
+			for fi2+16 <= len(fparts) {
+				os.Stdout.WriteString(fparts[fi2] + fparts[fi2+1] + fparts[fi2+2] + fparts[fi2+3] + fparts[fi2+4] + fparts[fi2+5] + fparts[fi2+6] + fparts[fi2+7] + fparts[fi2+8] + fparts[fi2+9] + fparts[fi2+10] + fparts[fi2+11] + fparts[fi2+12] + fparts[fi2+13] + fparts[fi2+14] + fparts[fi2+15])
+				fi2 = fi2 + 16
+			}
+			for fi2 < len(fparts) {
+				os.Stdout.WriteString(fparts[fi2])
+				fi2 = fi2 + 1
+			}
 			if hadError {
 				os.Exit(2)
 			}
