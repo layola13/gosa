@@ -995,3 +995,78 @@ sci change, not done); Fprint string operand not fused;
 ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Contains/
 Repeat not emitter-wired.
+
+## Segment 52999: scan pair helper/call + newline Index
+
+Determination DM 53088, approved Muse 53136. Probe p_det3
+(100MB high, 625k hits, interleaved medians, load
+4.1->4.9 then 3.7->3.8): read 402, pair 911, needle 811,
+nl 848 (1.25M calls), hit0 719, idxempty 615, slice80
+511, byteat 679, pairwb 1007, pairparts 1300, sagrep-c
+990, sagrep-high 1616, rg-high 412ms. Decomposition:
+hit0-read 318ms/625k ~0.51us per needle Index call;
+idxempty-read 210ms/625k ~0.34us is the SLA helper
+__gosla_str_index_from call itself (empty needle returns
+in helper, never reaches extern); extern + skip-cache
+compare + Horspool entry only ~0.17-0.23us. pair-needle
+100ms = 625k newline Index ~0.16us/call. Wall is two SLA
+helper function calls per hit, not scanning.
+Hot-path evidence (53002/53006): emitted scan needle and
+newline Index both go helper -> native sa_string_index_of
+(Horspool + threadlocal skip cache; len-1 vectorized
+indexOfScalarPos). No scalar per-byte verification, no
+SLA->SA downgrade in scan path; fast-path hit rate 100%
+by construction, counters added to prove empirically.
+Skip-table pattern sharing weighed: cache content compare
+is a small part of the 0.51us; pattern identity key saves
+little, pointer-reuse false-hit risk; helper elimination
+first, pattern sharing residual.
+Implementation: sci runtime sa_string_index_rel(hay, ndl,
+from, fold) carrying helper semantics in one extern call
+(relative offset, -1 absent, empty needle 0, from>len
+-1); threadlocal hot-path counters index_stats[6] +
+sa_string_index_stat(kind) (0 calls, 1 cache hit, 2 cache
+miss, 3 len1, 4 fold, 5 last); w07 + JS shim mirrors
+(JS stat returns 0). Gosa emitter inline direct extern
+for pure hay/needle expressions (ident/literal/paren/
+field/index chain); non-pure shapes keep helpers so args
+evaluate exactly once. Also one-line fix: sci main
+d5046589 sa_std lib did not compile (str.zig references
+utf8ValidateFast, re-export missing in sa_std.zig, from
+b80bcefc); re-export added. parts[:0] Vec reuse not done
+(residual).
+Correctness: p_rel probe (pure/literal/empty/absent/
+Contains/newline/fold view/non-pure needle/slice hay/
+empty hay/scan loop) byte-equal vs go run oracle;
+p_stats counters match expected (calls 3, cache hit 1,
+miss 2, len1 1, fold 1, last 0); JS shim rel/stat under
+node all pass; high output cmp byte-equal old vs new
+(625000 lines); verify 43/44 (S1 empty-argv only);
+gosa go test ./cmd/gosla PASS (oracle fragments updated
+to rel inline shape).
+Same-window old/new interleaved (load 4.0->4.7, calm;
+rg-high 108.0): pair 250.3->203.5 (0.813x), hit0
+188.2->198.3 (1.054x, slice-hay helper path + counters),
+foldpair 258.2->218.9 (0.848x), sagrep-c 250.0->181.1
+(0.724x), sagrep-high 406.4->338.1 (0.832x), sagrep-i
+1111.4->1058.0 (0.952x).
+Eight-grid old/new (repeats 15, load 4.6->4.0): low
+150.478->159.233/4.56x rg, high 501.310->407.334/2.98x,
+high/-c 248.364->191.267/2.55x, high/-i
+1239.069->1157.909/5.42x, sci src/-r 64.202->65.642/
+5.15x, 5000 small/-r 93.843->90.397/4.33x, sci src/-l
+32.534->30.497/2.93x, sci src/--files 7.585->7.702/
+1.11x. Low +5.8% rechecked interleaved: old 164.2 new
+159.2 (0.969x), no regression, grid noise. No cell
+regressing >5% after recheck; geometric-mean end-to-end
+improvement under 30% yardstick (segment removes helper
+layer only, ~17-28% on high cells); no grep/bgrep tie,
+no reward claim.
+Residuals: walk-back str_byte_at per hit; parts slice +
+Vec push/clear per hit (parts[:0] reuse not done); print
+concat copy into Vec (writev extern would remove);
+skip-table pattern sharing; Fprint string operand not
+fused; --files walk itself; stdin string(data) copy; S1;
+-i ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat
+not emitter-wired.
