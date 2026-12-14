@@ -1399,3 +1399,79 @@ string(data) copy; S1; -i ASCII; needle-newline; i32
 index cap 2GiB; periodic-adversarial O(n*m);
 strings.LastIndex/Repeat not emitter-wired; fs policy
 legacy-deny (ruili line).
+
+## Segment 53484: Fprint string-operand fusion (2026-12-14)
+
+Determination DM 53504. Emitter emitFprint/emitFprintf wrote
+one sa_io_write_all per piece: Fprintln(w,s) 2 writes,
+Fprintf("%s: %s\n",a,b) 4 writes, Fprint(w,a+b+c) concat copy
++ 1 write; WriteString + chain fusion (writev, 53229) covered
+only WriteString arity >=3, 2-chains still copied. Sagrep
+main.go Fprint is all stderr-cold plus fmt.Println(root) once
+per root, hot path already fused, so eight-grid parity was
+expected; the win is the emitter surface for per-line
+Fprintln/Fprintf programs. Probe p_det8 (100MB high, 625k
+iterations, 80B line slice, interleaved medians 13 rounds
+discard first, load 2.7->4.1, rg-high 90.8ms, stdout
+/dev/null, SA_POLICY_ALLOW_ALL=1): looponly 110.8, ws1
+702.6, ws2chain 1016.3, ws3chain (fused writev) 749.9,
+fprint1 701.3, fprintln1 1286.1, fprint2 1299.8, fprintf2
+2483.6, fprintint 2878.6, fprintfint 2898.5, fprintchain
+1197.6, fprintlnchain 1777.2; sagrep-high 309.6, sagrep-c
+176.4. Per-piece write_all ~0.94us (fprintln1-ws1 583ms/
+625k; fprintf2 ~4x590+110 fits); concat copy ~0.5us
+(ws2chain-ws1 314ms, fprintchain-ws3chain 448ms).
+Implementation (gosa emitter only, sci untouched):
+emitFprint/emitFprintf collect pieces (string operand +
+chains flattened, int via __gosla_i64_str, literal pieces
+merged), 2..64 pieces emit one __gosla_write_concatN
+gather-write, longer lists chunk by 64; single piece keeps
+writeStrPiece; bool operand keeps the per-piece branch path
+(pre-scanned, no double evaluation); WriteString 2-chains
+fuse too (flattenConcatChain floor 3->2, helper arity from
+2). Float operands still refuse loudly. Operands evaluate
+left to right as call arguments, then write once, matching
+WriteString fusion; partial output before a mid-operand
+panic no longer appears. Sagrep emitted main 9629->9482
+instructions (errPath 5 writes -> 1 write_concat5).
+Correctness: p_new probe (Fprint/Fprintln spacing rules,
+chains, %s/%d/%v/%%, bool branch path, negative/large ints,
+WriteString 1/2/3 chains + empty, stderr shapes, 40-verb
+81-piece chunking) byte-equal vs go run oracle on stdout and
+stderr; high+mid output cmp byte-equal old/new (625000 lines
+high); verify 43/44 (25/26+13/13+5/5, S1 empty-argv only;
+segment-local probe copies strip the [sa-policy] audit line
+that SA_POLICY_ALLOW_ALL adds to stderr, fs-policy
+legacy-deny is ruili's line); go test ./cmd/gosla PASS
+(write_concat2 test updated to fused, fprintln/fprintf
+fusion + bool-piece cases added).
+Same-window old/new interleaved (load 1.64->3.68, rg-high
+99.8, rg-mid 97.9): det8 ws2chain 1068.8->729.7 (0.683x),
+fprintln1 1354.2->731.1 (0.540x), fprint2 1334.5->735.4
+(0.551x), fprintf2 2612.9->816.9 (0.313x), fprintint
+3008.7->1207.4 (0.401x), fprintfint 3083.0->1208.3
+(0.392x), fprintchain 1237.8->762.6 (0.616x),
+fprintlnchain 1901.2->792.0 (0.417x), ws1 1.025x, ws3chain
+0.990x, fprint1 0.972x; sagrep high 323.2->334.3 (1.034x
+median, min parity), mid 0.938x, -c 1.008x, -i 1.004x,
+-n 0.964x (hot path unchanged, load noise).
+Eight-grid old/new repeats 15 (load 1.80->3.07): low
+151.271->155.954/4.19x rg, high 387.474->384.704/2.88x,
+high/-c 169.089->179.747/2.51x, high/-i
+1107.151->1149.939/5.67x, sci src/-r 57.552->59.739/
+4.82x, 5000 small/-r 91.309->95.517/4.92x, sci src/-l
+33.413->32.269/3.14x, sci src/--files 7.371->7.999/
+1.17x. Interleaved recheck of suspicious cells: -c
+175.0->183.6 (1.049x), --files 8.8->8.1 (0.920x), high
+315.1->327.1 (1.038x); no cell regressing beyond 5% after
+recheck, deltas are load noise on an unchanged hot path.
+No grep/bgrep tie, no reward claim.
+Residuals: parts append ~87ns/append, clear/set_len worse
+(53354); writev to file sink slower than concat copy
+(fd-type query); single-piece write_all ~0.94us/call
+(registry + syscall, ws1 shape); fmt.Println multi-arg
+refused, single-arg str_println not fused; Fprint float
+operands refused; --files walk itself; stdin string(data)
+copy; S1; -i ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat not
+emitter-wired; fs-policy legacy-deny (ruili line).
