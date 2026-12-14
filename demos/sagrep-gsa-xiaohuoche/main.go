@@ -5,8 +5,9 @@
 // Errors and the binary-match message go to stderr. Recursion is an
 // explicit stack over os.ReadDir (filepath.Walk callbacks cannot be
 // lowered). The scan is a strings.Index (Horspool) loop over the
-// whole text, jumping past each matched line end; -i lowercases
-// the text once with strings.ToLower. Binary detection is
+// whole text, jumping past each matched line end; -i searches a
+// lower-view of the text (fold-index, no lowered copy, 53716).
+// Binary detection is
 // strings.Index(text, string([]byte{0})) on the converted text (50710
 // profiling: bytes.IndexByte lowers to an emitted Vec byte loop,
 // ~25% of the low cell; native index_of NUL scan is ~4x cheaper).
@@ -21,7 +22,7 @@
 // them; DirEntry exposes no kind, os.Stat is lstat, and
 // os.Readlink is not wired, so they cannot be told from files;
 // unreadable in-tree files are skipped silently);
-// -i line printing assumes ASCII (ToLower is Unicode). Helpers take
+// -i folding is ASCII-only (non-ASCII bytes compare exact). Helpers take
 // only scalar/string parameters: slice-typed helper signatures are
 // not yet supported, and main is split to stay under the fn-size
 // guard.
@@ -68,8 +69,12 @@ func readDirOK(p string) bool {
 // scanSource searches one source, prints matching lines (unless
 // -c/-l/binary), returns the matching-line count, negated when
 // the source is binary with a match (caller prints the binary
-// message). text is the original content (printed), hay the
-// search text (lowercased copy under -i, else == text). binary
+// message). text is the original content (printed and searched;
+// under -i the needle Index runs on a lower-view of text, 53716:
+// alias + conditional ToLower in this function so the emitter
+// fuses it into fold-index and no lowered copy is materialised;
+// newline/length uses read text directly, ASCII lowering
+// preserves both). binary
 // is precomputed by the caller with strings.Index(text, string([]byte{0}))
 // (only when !flagC && !flagL). The scan jumps pos past each
 // matched line end, so same-line matches are deduped by
@@ -92,7 +97,11 @@ func itoa(n int) string {
 	return s
 }
 
-func scanSource(text string, hay string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool) int {
+func scanSource(text string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
 	count := 0
 	parts := []string{}
 	prefix := nameLines + ":"
@@ -100,7 +109,7 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 	ln := 1
 	lnPos := 0
 	for {
-		rel := strings.Index(hay[pos:], needle)
+		rel := strings.Index(search[pos:], needle)
 		if rel < 0 {
 			break
 		}
@@ -109,16 +118,16 @@ func scanSource(text string, hay string, needle string, nameLines string, multi 
 		if flagL || binary {
 			break
 		}
-		nl := strings.Index(hay[m:], "\n")
-		end := len(hay)
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
 		if nl >= 0 {
 			end = m + nl
 		}
 		if !flagC {
-			start := strings.LastIndexByte(hay[:m], 10) + 1
+			start := strings.LastIndexByte(text[:m], 10) + 1
 			if flagN {
 				for lnPos < start {
-					r2 := strings.Index(hay[lnPos:], "\n")
+					r2 := strings.Index(text[lnPos:], "\n")
 					if r2 < 0 {
 						lnPos = start
 					} else if lnPos+r2 < start {
@@ -458,11 +467,7 @@ func main() {
 	cparts := []string{}
 	si := 0
 	for si < len(names) {
-		hay := texts[si]
-		if flagI {
-			hay = strings.ToLower(texts[si])
-		}
-		r := scanSource(texts[si], hay, needle, names[si], multi, flagN, flagC, flagL, binaries[si])
+		r := scanSource(texts[si], needle, names[si], multi, flagN, flagC, flagL, binaries[si], flagI)
 		count := r
 		if r < 0 {
 			count = -r

@@ -1702,3 +1702,77 @@ string(data) copy; S1; -i ASCII; needle-newline; i32
 index cap 2GiB; periodic-adversarial O(n*m);
 strings.LastIndex/Repeat not emitter-wired; fs-policy
 legacy-deny (ruili line).
+
+## Segment 53716: -i ASCII fast path (2026-12-14)
+
+Determination DM 53745. Astra6.1 ruling 53659: cut -i to an
+ASCII fast path, ICU only for non-ASCII, acceptance -i down
+20%. p_det11 decomposition, 100MB high, interleaved medians
+13 rounds discard first, load 1.88->2.31, /dev/null: true
+1.332, empty 2.056, read 87.909, tolower 800.519,
+scanplain 170.310, scanlower 160.485, scanfview 185.271,
+scanfviewc 425.655, sagrep-high 304.070, sagrep-i 1020.522,
+sagrep-ic 903.834, rg-high 92.993, rg-i 157.906. The -i
+delta over plain high (716ms) is almost entirely the
+strings.ToLower whole copy: tolower-read = 712.6ms/100MB
+(__gosla_str_to_lower SLA per-byte loop, ~140MB/s). The
+52059 lowerView fusion (copy elided into
+sa_string_index_of_fold ASCII Horspool) never fired in
+sagrep: hay was defined in main, passed across the function
+boundary to scanSource, and had non-Index uses there
+(Index("\n"), LastIndexByte, len); emitted .sla showed
+hay = __gosla_str_to_lower(texts[si]) and index_rel
+fold=false. Same-function probes fuse (scanlower 160.5,
+scanfview 185.3); fold scan itself costs only ~15ms over
+plain scan. ICU: since 53576 sagrep links no ICU (ldd libc
+only) and the ToLower helper was already ASCII-only, so
+there is no Unicode/ICU route to retain; non-ASCII bytes
+fold-compare exact, byte-identical to the old helper.
+Implementation: main.go moves search = alias + conditional
+ToLower into scanSource so the needle Index is a lowerView
+(index_rel fold=flagI), newline/lastbyte/len read text
+directly (ASCII lowering preserves both), hay parameter and
+caller ToLower deleted; emitter __gosla_str_to_lower routes
+through the existing runtime sa_string_to_lower_ascii
+extern (windows w07 + JS shim + .sai already landed) +
+sa_fmt_buffer_data instead of the SLA loop. Oracle case
+tolower_bulk updated to the extern shape.
+Correctness: p_new probe (ToLower empty/mixed/already-lower,
+fold scan plain/-i, empty hay, empty needle, Contains,
+stderr) stdout byte-equal vs go run oracle, stderr equal
+modulo policy trace; high/mid/-i/-ic/--files output cmp
+byte-equal old/new (625000/625000/625000/1/507 lines);
+non-ASCII -i output cmp byte-equal old/new (1000 lines);
+verify 43/44 (25/26 + 13/13 + 5/5, S1 empty-argv only);
+go test ./cmd/gosla PASS.
+Same-window old/new interleaved (load 3.06->3.94, rg-high
+93.24, rg-i 159.08): high 315.02->304.37 (0.966x), mid
+0.970x, -c 1.011x, -i 1055.42->315.46 (0.299x), -ic
+893.17->185.21 (0.207x), -n 0.987x, --files 0.960x;
+det11 tolower 822.89->238.39 (0.290x), scanfview 0.989x.
+-i down 70%, acceptance -20% met with margin.
+Eight-grid old/new repeats 15 (load 1.57->3.16): low
+140.453->137.420/4.07x rg, high 358.401->361.015/2.85x,
+high/-c 155.856->161.005/2.49x, high/-i
+1078.376->372.654/1.92x, sci src/-r 51.900->48.984/4.05x,
+5000 small/-r 71.947->73.434/3.92x, sci src/-l
+29.285->30.944/2.85x, sci src/--files 4.718->4.152/0.62x.
+Suspicious cells rechecked interleaved 31 rounds (load
+3.43->3.94): -l 1.041x, -c 1.019x, high 1.016x, mins at
+parity; no cell regressing beyond 5% after recheck, load
+noise. No grep/bgrep tie, no reward claim.
+Residuals: fold Horspool scalar compare (~15ms/100MB over
+plain; needle fold + skip already cached); ToLower extern
+still scalar native loop + alloc/copy when the copy is
+really materialised (~150ms/100MB above read in det11);
+raw walk ~800ns/entry; Vec push + boxed DirEntry
+~241ns/entry; exec+runtime floor ~1.74ms empty-main;
+broken-symlink root rc divergence (FileInfo.Mode()
+unwired); parts append ~87ns/append; writev to file sink
+slower than concat copy (fd-type query); single-piece
+write_all ~0.94us/call; fmt.Println multi-arg refused;
+Fprint float operands refused; stdin string(data) copy;
+S1; -i ASCII-only folding (non-ASCII exact, no Unicode
+fold); needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat not
+emitter-wired; fs-policy legacy-deny (ruili line).
