@@ -1022,8 +1022,9 @@ func (e *emitter) emitAtoi(st *ast.AssignStmt, c *ast.CallExpr, valName, errName
 // emitReadDir lowers `entries, err := os.ReadDir(path)`:
 // sa_fs_read_dir_entries -> Result<u64, i32>; each entry's name bytes
 // are copied into an owned Str (the entry handle is freed), kind maps
-// 1=file 2=dir 3=symlink 255=other, and the result is sorted by name
-// (Go os.ReadDir sorts; the raw surface returns getdents order).
+// 1=file 2=dir 3=symlink 255=other. The runtime returns entries
+// sorted by name (muse 53545 native sort in readDirEntries), matching
+// Go os.ReadDir order without an emitted quicksort.
 func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
 	if valName == "_" {
 		valName = e.tmp()
@@ -1082,76 +1083,6 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.line("},")
 	e.ind--
 	e.line("};")
-	// Sort by name inline (Go os.ReadDir sorts by filename; the raw
-	// surface returns getdents order). Iterative quicksort on the
-	// local Vec: mutating a Vec<struct> parameter hangs and a
-	// functional sort segfaults on this toolchain (raw probes
-	// r7/r8), while local index swaps work (r9).
-	e.needStrLess = true
-	stack := e.tmp()
-	sp := e.tmp()
-	lo := e.tmp()
-	hi := e.tmp()
-	mid := e.tmp()
-	pivot := e.tmp()
-	qi := e.tmp()
-	qj := e.tmp()
-	qt := e.tmp()
-	e.line("let %s: Vec<i64> = Vec::new();", stack)
-	e.line("%s.push(0);", stack)
-	e.line("%s.push(len(%s) - 1);", stack, valName)
-	e.line("let %s = 2;", sp)
-	e.line("while %s > 0 {", sp)
-	e.ind++
-	e.line("%s = %s - 2;", sp, sp)
-	e.line("let %s: i64 = %s[%s];", lo, stack, sp)
-	e.line("let %s: i64 = %s[%s + 1];", hi, stack, sp)
-	e.line("if %s < %s {", lo, hi)
-	e.ind++
-	e.line("let %s: i64 = (%s + %s) / 2;", mid, lo, hi)
-	e.line("let %s: Str = Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len };", pivot, valName, mid, valName, mid)
-	e.line("let %s: i64 = %s;", qi, lo)
-	e.line("let %s: i64 = %s;", qj, hi)
-	e.line("while %s <= %s {", qi, qj)
-	e.ind++
-	e.line("while __gosla_str_less(Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len }, %s) {", valName, qi, valName, qi, pivot)
-	e.ind++
-	e.line("%s = %s + 1;", qi, qi)
-	e.ind--
-	e.line("}")
-	e.line("while __gosla_str_less(%s, Str { ptr: %s[%s].name.ptr, len: %s[%s].name.len }) {", pivot, valName, qj, valName, qj)
-	e.ind++
-	e.line("%s = %s - 1;", qj, qj)
-	e.ind--
-	e.line("}")
-	e.line("if %s <= %s {", qi, qj)
-	e.ind++
-	e.line("let %s = %s[%s];", qt, valName, qi)
-	e.line("%s[%s] = %s[%s];", valName, qi, valName, qj)
-	e.line("%s[%s] = %s;", valName, qj, qt)
-	e.line("%s = %s + 1;", qi, qi)
-	e.line("%s = %s - 1;", qj, qj)
-	e.ind--
-	e.line("};")
-	e.ind--
-	e.line("}")
-	e.line("if %s + 4 > len(%s) {", sp, stack)
-	e.ind++
-	e.line("%s.push(0);", stack)
-	e.line("%s.push(0);", stack)
-	e.line("%s.push(0);", stack)
-	e.line("%s.push(0);", stack)
-	e.ind--
-	e.line("};")
-	e.line("%s[%s] = %s;", stack, sp, lo)
-	e.line("%s[%s + 1] = %s;", stack, sp, qj)
-	e.line("%s[%s + 2] = %s;", stack, sp, qi)
-	e.line("%s[%s + 3] = %s;", stack, sp, hi)
-	e.line("%s = %s + 4;", sp, sp)
-	e.ind--
-	e.line("};")
-	e.ind--
-	e.line("}")
 	return nil
 }
 
@@ -1772,10 +1703,6 @@ func (e *emitter) emitHelpers() {
 		e.useVec = true
 		e.sb.WriteString(helperBytesIndexByte)
 	}
-	if e.needStrLess {
-		e.useStr = true
-		e.sb.WriteString(helperStrLess)
-	}
 	if e.needPathBase {
 		e.useStr = true
 		e.sb.WriteString(helperPathBase)
@@ -2144,27 +2071,6 @@ fn __gosla_bytes_index_byte(hay: Vec<u8>, c: u8) -> i64 {
         i = i + 1;
     }
     return -1;
-}
-`
-
-const helperStrLess = `
-fn __gosla_str_less(a: Str, b: Str) -> bool {
-    let an: u64 = str_len(a);
-    let bn: u64 = str_len(b);
-    let n: u64 = an;
-    if bn < n {
-        n = bn;
-    };
-    let i: u64 = 0;
-    while i < n {
-        let x = str_byte_at(a, i);
-        let y = str_byte_at(b, i);
-        if x != y {
-            return x < y;
-        };
-        i = i + 1;
-    }
-    return an < bn;
 }
 `
 

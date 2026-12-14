@@ -54,7 +54,6 @@ type emitter struct {
 	useOption             bool            // import sa_std/core/option.sa (Vec pop Option macro, 53159)
 	needBytesContains     bool            // emit __gosla_bytes_contains
 	needBytesIndexByte    bool            // emit __gosla_bytes_index_byte
-	needStrLess           bool            // emit __gosla_str_less
 	needPathBase          bool            // emit __gosla_path_base
 	needI64Str            bool            // emit __gosla_i64_str
 	needConcat            map[int]bool    // emit __gosla_str_concatN for flattened + chains (scan-opt 49743)

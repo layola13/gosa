@@ -1295,7 +1295,6 @@ func TestReadDirStderrContainsOracle(t *testing.T) {
 			wantInSLA: []string{
 				"struct __gosla_dir_entry {",
 				"sa_fs_read_dir_entries(",
-				"__gosla_str_less(",
 			},
 		},
 		{
