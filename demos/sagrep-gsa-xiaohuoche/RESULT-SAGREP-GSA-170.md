@@ -1475,3 +1475,76 @@ operands refused; --files walk itself; stdin string(data)
 copy; S1; -i ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat not
 emitter-wired; fs-policy legacy-deny (ruili line).
+
+## Segment 53545: --files walk native sort (2026-12-14)
+
+Determination DM 53554. Probe p_det9 (sci/src, 39 dirs /
+546 entries / 507 files, interleaved medians 31 rounds
+discard first, load 2.75->2.76, /dev/null,
+SA_POLICY_ALLOW_ALL=1): empty 4.19, readdir 7.66, names
+7.53, kind 7.26, path 7.65, parts 7.47, full 7.71;
+sagrep-files 8.25, rg-files 11.84, rg-files-j1 8.98,
+rg-high 90.8. Startup floor ~3.8ms (empty without env
+same; /bin/true 1.28, rg --version 2.34; 791KB binary
+links libicuuc + libicudata 30MB + libstdc++) is half the
+cell and not walk-specific. Walk itself ~3.5ms with a
+tiny syscall surface (strace: 61 openat, 78 getdents64,
+1 statx, 2.1ms total incl execve); names/kind/path/
+parts/full increments all inside noise, so the cost sits
+in ReadDir entry transfer + sorting. Nosort variant
+(timing only, emitter inline sort skipped): old-files
+7.74->6.11 (0.790x), det9-full 7.66->6.69, det9-readdir
+7.55->5.93; the emitted quicksort with SLA
+__gosla_str_less per-byte helper compares cost
+~1.0-1.6ms (13-21%). Remaining nosort walk ~2.1ms /
+546 entries ~3.9us/entry (5 extern calls +
+sa_string_from_bytes registry copy + Vec push + free).
+Symlink roots checked: linkdir/linkfile/-r match rg/GNU;
+broken-symlink root lists rc0 vs rg rc2 (statKind lstat
+cannot tell symlink from regular file, FileInfo.Mode()
+not wired; registered residual).
+Implementation: sci runtime readDirEntriesLinux sorts
+DirEntrySnapshot by name natively (both linux and
+non-linux branches; windows w05 readDirSnapshots mirror),
+getdents buffer 4K->32K in the same file; gosa emitter
+drops the inline quicksort and __gosla_str_less helper
+(needStrLess field removed). Go os.ReadDir sorted
+semantics unchanged. No JS shim surface for
+read_dir_entries exists.
+Correctness: p_new probe (sort-boundary names, subdirs,
+hidden dir, symlink file/dir/broken, fifo) stdout+stderr
+byte-equal vs go run oracle; --files sci/src output cmp
+byte-equal old/new (507 lines); high+mid output cmp
+byte-equal (625000 lines each); verify 43/44 (25/26 +
+13/13 + 5/5, S1 empty-argv only); go test ./cmd/gosla
+PASS (readdir_sorted wantInSLA str_less entry dropped,
+oracle order check kept).
+Same-window old/new interleaved (load 2.83->2.96,
+rg-high 100.9, rg-mid 93.4): files 7.36->6.61 (0.899x),
+det9-full 0.929x, det9-readdir 0.839x, rg-files-j1 9.10;
+high 1.040x median (min 299.1->303.6, load noise, hot
+path untouched), mid 1.019x, -c 0.982x, -i 0.981x,
+-n 0.979x.
+Eight-grid old/new repeats 15 (load 2.68->2.62): low
+163.612->164.496/4.79x rg, high 384.590->386.886/2.94x,
+high/-c 170.106->175.762/2.72x, high/-i
+1113.578->1099.641/5.60x, sci src/-r 52.773->52.202/
+4.56x, 5000 small/-r 85.048->73.026/4.00x, sci src/-l
+32.993->30.004/3.20x, sci src/--files 7.280->6.702/
+1.06x. No cell regressing beyond 5% (worst -c +3.3%);
+walk-heavy cells gain most (5000-r -14%, -l -9%,
+--files -8%). No grep/bgrep tie (rg --files 6.294,
+rg-j1 4.637 still ahead), no reward claim.
+Residuals: startup floor ~3.8ms (ICU/libstdc++ link,
+shared cold-start surface); ReadDir entry transfer
+~3.9us/entry (bulk-transfer extern would be next);
+broken-symlink root rc divergence (FileInfo.Mode()
+unwired); parts append ~87ns/append, clear/set_len
+worse (53354); writev to file sink slower than concat
+copy (fd-type query); single-piece write_all
+~0.94us/call; fmt.Println multi-arg refused, single-arg
+str_println not fused; Fprint float operands refused;
+stdin string(data) copy; S1; -i ASCII; needle-newline;
+i32 index cap 2GiB; periodic-adversarial O(n*m);
+strings.LastIndex/Repeat not emitter-wired; fs-policy
+legacy-deny (ruili line).

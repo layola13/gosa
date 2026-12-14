@@ -1,4 +1,8 @@
-// Muse 53484 correctness probe: Fprint fusion shapes vs go oracle.
+// p_new: ReadDir sorted-order + kind correctness (Muse 53545).
+// Builds a fixed tree under argv[1] is NOT done here (no mkdir
+// surface assumed); the harness creates the tree, this probe lists
+// argv[1] recursively in sagrep walk shape and prints
+// "path kind" lines. Byte-equal vs go run oracle.
 package main
 
 import (
@@ -7,55 +11,54 @@ import (
 )
 
 func main() {
-	s := "alpha"
-	t := "beta"
-	// Fprint spacing: spaces only between non-string operands.
-	fmt.Fprint(os.Stdout, s, t, "\n")
-	fmt.Fprint(os.Stdout, 1, 2, "\n")
-	fmt.Fprint(os.Stdout, s, 3, t, 4, "\n")
-	fmt.Fprint(os.Stdout, 5, s, 6, "\n")
-	// Fprintln spacing: spaces between all + newline.
-	fmt.Fprintln(os.Stdout, s, t)
-	fmt.Fprintln(os.Stdout, 7, 8)
-	fmt.Fprintln(os.Stdout, s)
-	fmt.Fprintln(os.Stdout)
-	fmt.Fprint(os.Stdout)
-	fmt.Fprintln(os.Stdout, "")
-	// Chains flattened.
-	fmt.Fprint(os.Stdout, s+":"+t+"\n")
-	fmt.Fprintln(os.Stdout, s+"-"+t)
-	fmt.Fprint(os.Stdout, s+t, "!", "\n")
-	// Fprintf verbs and literal merging.
-	fmt.Fprintf(os.Stdout, "%s: %s\n", s, t)
-	fmt.Fprintf(os.Stdout, "%s:%d:%v%%\n", s, 42, t)
-	fmt.Fprintf(os.Stdout, "no verbs\n")
-	fmt.Fprintf(os.Stdout, "%%s literal %s end\n", s)
-	fmt.Fprintf(os.Stdout, "%d%d%d\n", 1, 22, 333)
-	fmt.Fprintf(os.Stdout, "%s", s+t)
-	fmt.Fprintf(os.Stdout, "\n")
-	// Bool operands keep branch path.
-	b := true
-	c := false
-	fmt.Fprintln(os.Stdout, b, c)
-	fmt.Fprint(os.Stdout, s, b, "\n")
-	fmt.Fprintf(os.Stdout, "%v %v\n", b, c)
-	// Negative and large ints.
-	fmt.Fprintln(os.Stdout, -17, 123456789)
-	fmt.Fprintf(os.Stdout, "%d\n", -9223372036854775807)
-	// WriteString 1/2/3 chains and empty.
-	os.Stdout.WriteString(s)
-	os.Stdout.WriteString(s + t)
-	os.Stdout.WriteString(s + ":" + t)
-	os.Stdout.WriteString("")
-	os.Stdout.WriteString("\n")
-	// Stderr shapes.
-	fmt.Fprintln(os.Stderr, "err", s, 9)
-	fmt.Fprintf(os.Stderr, "err %s: %s\n", s, t)
-	// Many pieces: 40 verbs -> 81 pieces, chunked at 64.
-	fmt.Fprintf(os.Stdout, "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",
-		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-		"k", "l", "m", "n", "o", "p", "q", "r", "s", "t",
-		"u", "v", "w", "x", "y", "z", "A", "B", "C", "D",
-		"E", "F", "G", "H", "I", "J", "K", "L", "M", "N")
-	fmt.Fprintln(os.Stdout, "done")
+	root := os.Args[1]
+	stack := []string{}
+	stackTop := 0
+	stack = append(stack, root)
+	stackTop = stackTop + 1
+	for stackTop > 0 {
+		stackTop = stackTop - 1
+		dir := stack[stackTop]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ERR", dir)
+			continue
+		}
+		subdirs := []string{}
+		ei := 0
+		for ei < len(entries) {
+			path := dir + "/" + entries[ei].Name()
+			kind := "other"
+			if entries[ei].IsDir() {
+				kind = "dir"
+				subdirs = append(subdirs, path)
+			} else if entries[ei].Type().IsRegular() {
+				kind = "file"
+			}
+			fmt.Println(path + " " + kind)
+			ei = ei + 1
+		}
+		si2 := len(subdirs)
+		for si2 > 0 {
+			si2 = si2 - 1
+			if stackTop < len(stack) {
+				stack[stackTop] = subdirs[si2]
+			} else {
+				stack = append(stack, subdirs[si2])
+			}
+			stackTop = stackTop + 1
+		}
+	}
+	// Single-dir listing order incl. names that sort around
+	// case/digits/underscore/dot boundaries.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ERR root")
+		return
+	}
+	ei := 0
+	for ei < len(entries) {
+		fmt.Println("top:" + entries[ei].Name())
+		ei = ei + 1
+	}
 }
