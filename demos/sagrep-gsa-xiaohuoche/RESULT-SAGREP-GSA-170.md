@@ -1219,3 +1219,97 @@ string(data) copy; S1; -i ASCII; needle-newline; i32
 index cap 2GiB; periodic-adversarial O(n*m);
 strings.LastIndex/Repeat not emitter-wired; fs policy
 legacy-deny (ruili line).
+
+## Segment 53354: parts Vec clear (2026-12-14)
+
+Determination DM 53377. Probe p_det6 (100MB high, 625k
+hits, interleaved medians 13 rounds discard first, load
+~2.9, rg-high 92.4ms, stdout /dev/null,
+SA_POLICY_ALLOW_ALL=1): read 101.3, pair 312.5, scanparts
+235.6, scanpop 280.7, scankeep 271.7, scanconcat 312.1,
+appendreset 155.6, appendpop 214.4, appendkeep 180.0,
+sliceread 408.2, resetonly 106.1; mid scanparts 263.9,
+scanpop 301.4, scanconcat 346.9; sagrep-high 307.0,
+sagrep-c 171.3, sagrep-mid 333.0. Probe shape differs
+from sagrep body, only increments trusted: appendreset-
+read 54.3ms per 625k appends + 9766 fresh resets ~87ns/
+append (slice construct + push + growth reallocs
+0->4->8->16->32->64 + header/buffer free); pop-loop
+penalty scanpop-scanparts 45.1, appendpop-appendreset
+58.8 (reconfirms 53159 pop clear +14%); appendkeep-
+appendreset 24.4 (625k growth copies worse than fresh
+reset); sliceread penalty 252ms = Vec index
+clone-on-extract (DEF-D5), not on sagrep flush path
+(flush reads parts[i].ptr/.len fields). Hot path
+unchanged: scan needle/newline both sa_string_index_rel
+direct extern, fast-path hit 100% by construction
+(52999 counters).
+Key finding: sci sa_std/alloc/vec.sa:138 already exports
+sa_vec_clear (bare len=0 store, capacity retained) with
+VEC_CLEAR macro in sa_std/collections/vec/vec.sa; SLA
+Vec clear/truncate/set_len methods are undefined
+(53159), but the macro is usable from SLA (vec_packed
+uses VEC_SET_LEN the same way). sa_vec_free
+(alloc/vec.sa:1418) frees buffer+header only, drops NO
+elements, so bare clear has identical element semantics
+to fresh reset (Str handles never dropped either way,
+no leak difference). Vec<Str> slot is 8-byte handle
+(VEC_PUSH elem_size 8 in emitted .sa). sa_vec_rewind<T>
+is pop+drop, already measured worse. p_clear.sla probe:
+VEC_CLEAR on Vec<Str> and Vec<i64> works, rc=0. No sci
+change needed (alloc/vec.sa is platform-independent SA
+source; no Windows/JS mirror, no shim entries for
+sa_vec_* in emit_js).
+Implementation: gosa emitter x = x[:0] now emits
+VEC_CLEAR(x); instead of the 53159 pop loop; option.sa
+import no longer forced by this shape. Sagrep main.go
+switch to parts = parts[:0] was built and measured,
+then REVERTED (see same-window): main.go keeps fresh
+[]string{} reset, comment updated with the evidence.
+Correctness: p_new probe (parts/nums/empty/big [:0]
+reuse, double-clear, clear-empty, 200-append regrowth)
+byte-equal vs go run oracle; high+mid output cmp
+byte-equal old vs new with clear variant (625000 lines
+high); emitted sagrep .sla with final main.go identical
+old vs new emitter ([:0] unused in main.go); verify
+43/44 (S1 empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved, clear variant (load
+2.07->2.88, rg-high 92.1, rg-mid 93.5): sagrep-high
+310.1->320.6 (1.034x), sagrep-mid 337.5->351.9
+(1.043x), sagrep-c 174.6->172.6 (0.988x), sagrep-i
+1024.8->1035.8 (1.011x), sagrep-n 2535.6->2474.2
+(0.976x). Probe shapes: scanclear/scanparts high
+270.2/245.3 (1.101x), appendclear/appendreset
+196.7/159.2 (1.236x), scanclear/scanparts mid
+303.3/271.4 (1.117x). Variant recheck (load 2.46):
+appendreset-fresh 153.6, appendclear-call 187.2,
+appendsetlen-inline 194.7, scanparts-fresh 247.2,
+scanclear-call 262.3, scansetlen-inline 255.0,
+sagrep-old-high 297.1, sagrep-clear-high 325.0,
+sagrep-setlen-high 314.2, rg-high 86.1. Honest
+negative: retained-capacity clear/set_len is SLOWER
+than fresh Vec + growth in this runtime (fresh growth
+allocs hit hot allocator blocks; mechanism not fully
+determined). Emitter VEC_CLEAR still beats pop loop
+(scan 262.3 vs 280.7, append 187.2 vs 214.4), so it
+lands as the [:0] lowering; sagrep keeps fresh reset.
+Eight-grid old/new repeats 15 (final main.go, emitted
+.sla identical old/new; load 4.9->8.0, noisy window):
+low 158.732->161.888/4.80x rg, high 437.087->447.740/
+2.82x, high/-c 188.207->189.539/2.55x, high/-i
+1238.718->1199.906/4.96x, sci src/-r 69.382->61.217/
+3.34x, 5000 small/-r 100.555->97.696/3.17x, sci src/-l
+37.210->37.523/2.93x, sci src/--files 8.202->8.916/
+1.33x. Deltas are load noise (identical emitted code);
+--files +8.7% on an 8ms cell in a load-8 window, not a
+code regression. No grep/bgrep tie, no reward claim.
+Residuals: parts append+slice+reset ~87ns/append
+measured, clear/set_len measured worse, fresh reset is
+the local optimum (next idea would need allocator or
+push-path work, not reset shape); writev to file sink
+slower than concat copy (fd-type query); skip-table
+pattern sharing; Fprint string operand not fused;
+--files walk itself; stdin string(data) copy; S1; -i
+ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat
+not emitter-wired; fs policy legacy-deny (ruili line).
