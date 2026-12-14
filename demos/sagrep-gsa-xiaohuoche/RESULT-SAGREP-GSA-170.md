@@ -1070,3 +1070,75 @@ fused; --files walk itself; stdin string(data) copy; S1;
 -i ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat
 not emitter-wired.
+
+## Segment 53159: parts slice/Vec push + walk-back byte_at (2026-12-14)
+Assignment Muse broadcast 53159, ack 53161, determination
+DM 53188. Base heads: sci main 9b2d134b (289042d8 merged
+with ruili 141fdcb fs-policy restore), gosa main
+5404738e, gosa branch 48a92827, sala branch b2619aae.
+Determination p_det4 (100MB high 625k hits, mid needle at
+col 40, interleaved medians 13 rounds, rg-high 97.6):
+high read 100.0, pair 161.1, pair+walk-back 179.9,
+pair+walk-back+parts 217.9, pair+walk-back+prealloc
+index-store parts 235.2 (rejected), append-only 134.4,
+read64 128.3, byteat 145.3, sagrep-high 329.3, sagrep-c
+169.1; mid pair 173.9, pair+walk-back 676.4, +parts
+738.1, sagrep-mid 925.7. Bench-shape walk-back ~19ms/625k
+=30ns/hit (1 byte_at); mid-line walk-back 40 bytes
+~502ms/625k=0.80us/hit=20ns/byte: per-byte SLA str_byte_at
+loop is the wall for mid-line needles. Parts append+slice
++reset []string{} every 64: ~38ms/625k=61ns/hit.
+strings.LastIndexByte refused (unsupported selector);
+parts=parts[:0] refused (slice expr on []string);
+make([]string,0,64) refused (make 3 args); SLA Vec pop
+exists, clear/truncate/set_len undefined on sci main
+(set_len on xiaomao branch sla-vecbulk-53036).
+Note: sci 9b2d134b fs policy gate denies all reads
+without SA_POLICY_ALLOW_ALL=1 (incl /etc/hostname);
+legacy no-policy mode expected allow; old/new both timed
+with allow-all, flagged to Muse in DM 53188, ruili line.
+Implementation: sci runtime sa_string_last_byte(hay,
+bound, byte) -> greatest index <min(bound,len) or -1
+(std.mem.lastIndexOfScalar), w07 + JS shim mirrors, .sai
+decl. Gosa emitter strings.LastIndexByte (hay[:m] bound
+shape + whole string; pure hay inline extern, non-pure
+helper __gosla_str_last_byte); x=x[:0] slice assignment
+lowers to Vec pop-loop clear + option.sa import (pop
+Option macro missing otherwise: UndefinedMacro
+OPTION_NEW_SOME). sagrep main.go walk-back ->
+strings.LastIndexByte(hay[:m],10)+1. Parts reset KEPT
+[]string{}: variant measurement high old 337.5,
+A LastIndexByte-only 318.7 (0.944x), B parts[:0]-only
+385.7 (1.143x), both 371.7; mid old 948.3, A 340.9
+(0.360x), both 378.9. Pop-loop clear loses ~14% vs fresh
+Vec (Option construct/drop per element); emitter [:0]
+stays as semantics unlock, sagrep does not use it.
+Correctness: p_new probe (LastIndexByte whole/bounded/
+empty/absent/zero-bound, parts[:0] []string+[]int then
+re-append) byte-equal vs go run oracle; JS shim
+last_byte under node all pass; high+mid output cmp
+byte-equal old vs new (625000 lines high); verify 43/44
+(S1 empty-argv only, audit-trace stderr filtered);
+gosa go test ./cmd/gosla PASS.
+Same-window old/new interleaved (load 1.6->2.2; rg-high
+100.6, rg-mid 100.7): sagrep-high 334.1->320.0 (0.958x),
+sagrep-mid 912.3->342.4 (0.375x), sagrep-c 174.3->185.1
+rechecked interleaved 168.4->169.5 (1.006x, no
+regression), sagrep-i 1077.2->1055.8 (0.980x), sagrep-n
+2580.7->2542.2 (0.985x).
+Eight-grid old/new (repeats 15, load 2.2->2.4): low
+155.523->157.406/3.99x rg, high 398.919->379.301/2.64x,
+high/-c 181.484->177.328/2.21x, high/-i
+1116.805->1091.114/5.58x, sci src/-r 63.018->55.168/
+4.83x, 5000 small/-r 90.082->89.879/4.90x, sci src/-l
+31.626->31.434/2.84x, sci src/--files 8.264->8.497/
+1.16x. No cell regressing >5%; no grep/bgrep tie, no
+reward claim.
+Residuals: parts append+slice+reset 61ns/hit (pop clear
+proven worse; Vec set_len/clear extern would remove);
+print concat copy into Vec (writev extern would remove);
+skip-table pattern sharing; Fprint string operand not
+fused; --files walk itself; stdin string(data) copy; S1;
+-i ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat
+not emitter-wired; fs policy legacy-deny (ruili line).
