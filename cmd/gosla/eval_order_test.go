@@ -1572,9 +1572,8 @@ func TestScanOptOracle(t *testing.T) {
 			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { es, err := os.ReadDir(\"fixture\"); if err != nil { fmt.Println(\"err\"); return }; for _, e := range es { fmt.Println(e.Name()) } }\n",
 			setup:  fixture,
 			wantInSLA: []string{
-				// 52243: direct construct, no Vec intermediate.
-				"sa_string_from_bytes(",
-				"sa_fmt_buffer_data(",
+				// 53636: fused entry read, name borrows blob.
+				"sa_fs_dir_entries_entry(",
 			},
 		},
 	}
@@ -1707,12 +1706,12 @@ func TestStrIndexNativeOracle(t *testing.T) {
 		{
 			// DirEntry.Type (52243): kind stored in the lowered
 			// struct maps to FileMode type bits; IsRegular/IsDir
-			// read them. Entry names construct directly via
-			// sa_string_from_bytes (no Vec intermediate).
+			// read them. Entries read via the fused extern
+			// (53636), names borrow the snapshot blob.
 			name:   "dir_entry_type",
 			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { entries, err := os.ReadDir(\".\"); if err != nil { fmt.Println(-1); return }; reg := 0; dir := 0; i := 0; for i < len(entries) { m := entries[i].Type(); if m.IsRegular() { reg = reg + 1 }; if m.IsDir() { dir = dir + 1 }; i = i + 1 }; fmt.Println(reg); fmt.Println(dir); fmt.Println(len(entries)) }\n",
 			wantInSLA: []string{
-				"sa_string_from_bytes(",
+				"sa_fs_dir_entries_entry(",
 				"__gosla_dir_entry_type(",
 				"fn __gosla_dir_entry_type",
 			},

@@ -1020,11 +1020,16 @@ func (e *emitter) emitAtoi(st *ast.AssignStmt, c *ast.CallExpr, valName, errName
 }
 
 // emitReadDir lowers `entries, err := os.ReadDir(path)`:
-// sa_fs_read_dir_entries -> Result<u64, i32>; each entry's name bytes
-// are copied into an owned Str (the entry handle is freed), kind maps
-// 1=file 2=dir 3=symlink 255=other. The runtime returns entries
-// sorted by name (muse 53545 native sort in readDirEntries), matching
-// Go os.ReadDir order without an emitted quicksort.
+// sa_fs_read_dir_entries -> Result<u64, i32>; each entry is read with
+// the fused sa_fs_dir_entries_entry extern (muse 53636) and its name
+// Str borrows the snapshot name blob, kind maps 1=file 2=dir
+// 3=symlink 255=other. The entries handle is deliberately not freed:
+// the borrowed names must outlive the loop, and the old lowering
+// leaked one registered buffer per name instead, so keeping one
+// handle+blob per ReadDir call is strictly less. The runtime
+// returns entries sorted by name (muse 53545 native sort in
+// readDirEntries), matching Go os.ReadDir order without an emitted
+// quicksort.
 func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errName string, define bool, errTmp string) error {
 	if valName == "_" {
 		valName = e.tmp()
@@ -1053,26 +1058,18 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.line("let %s: u64 = 0;", i)
 	e.line("while %s < %s {", i, n)
 	e.ind++
-	eh := e.tmp()
-	e.line("let %s: u64 = 0;", eh)
-	rc := e.tmp()
-	e.line("let %s: i32 = sa_std_fs_dir_entries_get(%s, %s, &%s);", rc, h, i, eh)
 	np := e.tmp()
-	e.line("let %s = sa_fs_dir_entry_name_ptr(%s);", np, eh)
+	e.line("let %s: u64 = 0;", np)
 	nl := e.tmp()
-	e.line("let %s: u64 = sa_fs_dir_entry_name_len(%s);", nl, eh)
+	e.line("let %s: u64 = 0;", nl)
 	kind := e.tmp()
-	e.line("let %s: u32 = sa_fs_dir_entry_kind(%s);", kind, eh)
-	nh := e.tmp()
-	e.line("let %s: u64 = sa_string_from_bytes(%s as ptr, %s);", nh, np, nl)
-	e.line("%s.push(__gosla_dir_entry { name: Str { ptr: sa_fmt_buffer_data(%s) as u64, len: %s }, is_dir: %s == 2, kind: %s as i64 });", valName, nh, nl, kind, kind)
-	fr := e.tmp()
-	e.line("let %s: i32 = sa_fs_dir_entry_free(%s);", fr, eh)
+	e.line("let %s: u32 = 0;", kind)
+	rc := e.tmp()
+	e.line("let %s: i32 = sa_fs_dir_entries_entry(%s, %s, &%s, &%s, &%s);", rc, h, i, np, nl, kind)
+	e.line("%s.push(__gosla_dir_entry { name: Str { ptr: %s, len: %s }, is_dir: %s == 2, kind: %s as i64 });", valName, np, nl, kind, kind)
 	e.line("%s = %s + 1;", i, i)
 	e.ind--
 	e.line("}")
-	fr2 := e.tmp()
-	e.line("let %s: i32 = sa_fs_dir_entries_free(%s);", fr2, h)
 	e.ind--
 	e.line("},")
 	et := e.tmp()
