@@ -260,6 +260,50 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		e.needStrIndex = true
 		e.useStringSai = true
 		return fmt.Sprintf("__gosla_str_index(%s, %s)", a, b), true, nil
+	case "strings.LastIndexByte":
+		if len(c.Args) != 2 {
+			return "", true, e.refuse(c.Pos(), "strings.LastIndexByte needs 2 args")
+		}
+		// Walk-back wall (Muse 53159): line-start search was a
+		// per-byte str_byte_at SLA loop (~20ns/byte). Lower to the
+		// runtime sa_string_last_byte reverse scalar search.
+		// hay[:m] passes m as the exclusive bound; plain hay
+		// searches the whole string. Pure hay inlines the extern
+		// (header text evaluated for STR_PTR/STR_LEN/from);
+		// non-pure hay keeps a helper so it evaluates once.
+		cv, err := e.expr(c.Args[1])
+		if err != nil {
+			return "", true, err
+		}
+		if se, ok := c.Args[0].(*ast.SliceExpr); ok && se.Low == nil && se.High != nil && !se.Slice3 {
+			switch se.High.(type) {
+			case *ast.Ident, *ast.BasicLit:
+				a, err := e.strExpr(se.X)
+				if err != nil {
+					return "", true, err
+				}
+				bound, err := e.expr(se.High)
+				if err != nil {
+					return "", true, err
+				}
+				e.useStringSai = true
+				if e.pureExpr(se.X) {
+					return fmt.Sprintf("(sa_string_last_byte(STR_PTR(%s), STR_LEN(%s), %s as u64, %s as u64) as i64)", a, a, bound, cv), true, nil
+				}
+				e.needStrLastByte = true
+				return fmt.Sprintf("__gosla_str_last_byte(%s, %s, %s)", a, bound, cv), true, nil
+			}
+		}
+		a, err := e.strExpr(c.Args[0])
+		if err != nil {
+			return "", true, err
+		}
+		e.useStringSai = true
+		if e.pureExpr(c.Args[0]) {
+			return fmt.Sprintf("(sa_string_last_byte(STR_PTR(%s), STR_LEN(%s), STR_LEN(%s), %s as u64) as i64)", a, a, a, cv), true, nil
+		}
+		e.needStrLastByte = true
+		return fmt.Sprintf("__gosla_str_last_byte(%s, str_len(%s) as i64, %s)", a, a, cv), true, nil
 	case "strings.ToLower":
 		if len(c.Args) != 1 {
 			return "", true, e.refuse(c.Pos(), "strings.ToLower needs 1 arg")
@@ -1520,6 +1564,10 @@ func (e *emitter) emitHelpers() {
 		e.useVec = true
 		e.sb.WriteString(helperStrIndexMaybeFold)
 	}
+	if e.needStrLastByte {
+		e.useStr = true
+		e.sb.WriteString(helperStrLastByte)
+	}
 	if e.needStrFromBytes {
 		e.useStr = true
 		e.useVec = true
@@ -1820,6 +1868,18 @@ fn __gosla_str_index_from(hay: Str, needle: Str, from: i64) -> i64 {
         return -1;
     };
     return r as i64 - from;
+}
+`
+
+// Walk-back wall (Muse 53159): non-pure hay for
+// strings.LastIndexByte; bound is exclusive, result absolute.
+const helperStrLastByte = `
+fn __gosla_str_last_byte(hay: Str, bound: i64, c: i64) -> i64 {
+    if bound <= 0 {
+        return -1;
+    };
+    let r: i32 = sa_string_last_byte(STR_PTR(hay), str_len(hay), bound as u64, c as u64);
+    return r as i64;
 }
 `
 

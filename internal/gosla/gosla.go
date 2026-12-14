@@ -50,6 +50,8 @@ type emitter struct {
 	needStrFromBytes      bool            // emit __gosla_str_from_bytes (string([]byte) bulk, low-wall 50710)
 	needStrToLower        bool            // emit __gosla_str_to_lower
 	needStrIndexMaybeFold bool            // emit __gosla_str_index_maybe_fold (52059)
+	needStrLastByte       bool            // emit __gosla_str_last_byte (53159)
+	useOption             bool            // import sa_std/core/option.sa (Vec pop Option macro, 53159)
 	needBytesContains     bool            // emit __gosla_bytes_contains
 	needBytesIndexByte    bool            // emit __gosla_bytes_index_byte
 	needStrLess           bool            // emit __gosla_str_less
@@ -192,6 +194,9 @@ func Transpile(path string) (string, error) {
 	}
 	if e.useVec {
 		hdr += "@import \"sa_std/vec.sa\"\n"
+	}
+	if e.useOption {
+		hdr += "@import \"sa_std/core/option.sa\"\n"
 	}
 	if e.useVecPacked {
 		hdr += "@import \"sa_std/vec_packed.sla\"\n"

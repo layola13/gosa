@@ -503,6 +503,30 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		}
 		return nil
 	}
+	// x = x[:0] -> Vec clear via pop loop (Muse 53159): parts
+	// reset every 64 hits was parts = []string{} (fresh Vec +
+	// growth reallocs 1..64 per flush); SLA Vec has no
+	// clear/truncate/set_len surface yet, pop retains capacity.
+	if st.Tok == token.ASSIGN {
+		if id, ok := lhs.(*ast.Ident); ok {
+			if se, ok := ast.Unparen(rhs).(*ast.SliceExpr); ok && !se.Slice3 && se.Low == nil && se.High != nil {
+				if base, ok := ast.Unparen(se.X).(*ast.Ident); ok && base.Name == id.Name {
+					if lit, ok := se.High.(*ast.BasicLit); ok && lit.Value == "0" {
+						if _, isSlice := e.info.TypeOf(lhs).Underlying().(*types.Slice); isSlice {
+							e.useVec = true
+							e.useOption = true
+							e.line("while len(%s) > 0 {", id.Name)
+							e.ind++
+							e.line("%s.pop();", id.Name)
+							e.ind--
+							e.line("}")
+							return nil
+						}
+					}
+				}
+			}
+		}
+	}
 	// s = append(s, v) → s.push(v); a string element is converted to
 	// Str when the slice holds strings (Vec<Str>).
 	if c := asCall(rhs); builtinName(c) == "append" {
