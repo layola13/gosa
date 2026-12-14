@@ -1548,3 +1548,82 @@ stdin string(data) copy; S1; -i ASCII; needle-newline;
 i32 index cap 2GiB; periodic-adversarial O(n*m);
 strings.LastIndex/Repeat not emitter-wired; fs-policy
 legacy-deny (ruili line).
+
+## Segment 53576: startup floor / ICU mislink (2026-12-14)
+
+Determination DM 53596. The ~3.8ms startup floor from
+53545 is not runtime init; it is the ICU chain linked by
+mistake. sagrep-old carries DT_NEEDED libicuuc.so.74 +
+libicudata.so.74 (pulling libstdc++/libm/libgcc_s), yet
+nm -D -u shows no icu or stdc++ undefined symbols at all;
+p_empty (no externs) links libc only. Manual relink of
+the same CGUs with/without the ICU chain, interleaved
+medians 31 rounds discard first, load ~3.15, /dev/null:
+true 1.49, rg --version 2.63, p_empty 1.74,
+sagrep-old --files sci/src 6.16, manual no-ICU 4.80,
+manual with-ICU 6.70, rg --files 11.36, rg -j1 8.96.
+The ICU chain costs ~1.4-1.9ms, about a quarter of the
+--files cell; without it the exec+runtime floor is only
+~0.25ms over /bin/true. No-ICU relink high output
+byte-equal to old.
+Root cause: sci src/driver/zigcc.zig
+inputsUseUnicodeNormalize already gates ICU linking on
+the sa_unicode_normalize substring (runtime ICU externs
+are weak; core_export.zig panics if called unlinked),
+but it reads every extra_inputs entry as a file. Plugin
+link-input collection (runtime_links.zig) mixes linker
+flags into extra_inputs (-Wl,-rpath,<dir>, plus -L/-l
+declared-link entries); reading a flag as a file fails
+and the unreadable-input fallback returns true, so
+every program using plugin externs (sagrep via the sla
+plugin) linked ICU. CGU objects, libsla.so and the .sla
+contain no sa_unicode_normalize substring.
+Implementation: inputsUseUnicodeNormalize skips entries
+starting with '-' (linker flags are not files); a
+genuinely unreadable file keeps the conservative
+link-ICU fallback. New unit test covers flag-only,
+empty, and missing-file inputs. No Windows/JS mirror
+surface (driver link argv only; argvForShared scans
+real object/source paths and is unaffected).
+Correctness: p_norm probe referencing
+sa_unicode_normalize still links libicuuc/libicudata
+and exits 3 (NFD query length of U+00E9); sagrep-new
+ldd is libc-only; --files sci/src output cmp byte-equal
+old/new (507 lines); high+mid output cmp byte-equal
+(625000 lines); verify 43/44 (25/26 + 13/13 + 5/5, S1
+empty-argv only); go test ./cmd/gosla PASS; zigcc unit
+tests 4/4 PASS (zig test -lc, sio dep).
+Same-window old/new interleaved (load 2.63->2.70,
+rg-high 91.6, rg-mid 87.8; --files 31 rounds, others
+15): files 6.45->4.52 (0.700x), rg-files-j1 8.20;
+high 301.57->295.50 (0.980x), mid 337.78->331.69
+(0.982x), -c 180.71->168.25 (0.931x), -i
+1029.41->1000.55 (0.972x), -n 2449.16->2418.29
+(0.987x). The fixed ~1.9ms startup saving dilutes
+across the big cells exactly as expected.
+Eight-grid old/new repeats 15 (load 2.88->3.74): low
+152.939->145.098/4.05x rg, high 428.859->402.175/
+2.81x, high/-c 176.036->161.546/2.41x, high/-i
+1085.946->1092.148/5.40x, sci src/-r
+52.193->54.310/4.23x, 5000 small/-r 74.728->72.165/
+3.62x, sci src/-l 29.807->26.722/2.55x, sci
+src/--files 6.423->4.451/0.70x (rg 6.340, rg-j1
+4.294). No cell regressing beyond 5%; the two
+apparent regressions rechecked interleaved: -r
+34.38->31.75 (0.924x), -i 1016.4->1009.09 (0.993x),
+load noise. --files now beats rg --files (0.70x) but
+not rg -j1; no grep/bgrep tie, no reward claim.
+Residuals: exec+runtime floor ~1.74ms empty-main
+(0.25ms over /bin/true; BIND_NOW full relocations and
+policy bootstrap constructors remain); ReadDir entry
+transfer ~3.9us/entry (bulk-transfer extern next);
+broken-symlink root rc divergence (FileInfo.Mode()
+unwired); parts append ~87ns/append, clear/set_len
+worse (53354); writev to file sink slower than concat
+copy (fd-type query); single-piece write_all
+~0.94us/call; fmt.Println multi-arg refused,
+single-arg str_println not fused; Fprint float
+operands refused; stdin string(data) copy; S1; -i
+ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Repeat
+not emitter-wired; fs-policy legacy-deny (ruili line).
