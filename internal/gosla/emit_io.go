@@ -1652,19 +1652,24 @@ func (e *emitter) flattenConcatChain(x ast.Expr, cap int) ([]ast.Expr, bool) {
 }
 
 // writeConcatHelper renders __gosla_write_concatN for fused
-// WriteString + chains (52726): one bulk-extend Vec<u8> build,
-// written straight to the stream handle; no Str materialization.
+// WriteString + chains (52726, writev 53229): operands are pushed
+// into a Vec<u64> of {ptr, len} pairs (Vec<Str> elements are
+// 8-byte handles, not inline Str), then one sa_io_writev_all
+// gather-writes them; the
+// old bulk-extend Vec<u8> build copied every operand byte
+// (~112ns/operand measured 53229).
 func writeConcatHelper(n int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nfn __gosla_write_concat%d(handle: u64", n)
 	for i := 0; i < n; i++ {
 		fmt.Fprintf(&b, ", s%d: Str", i)
 	}
-	b.WriteString(") -> i32 {\n    let buf: Vec<u8> = Vec::new();\n")
+	fmt.Fprintf(&b, ") -> i32 {\n    let buf: [u64; %d] = [0; %d];\n", 2*n, 2*n)
 	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, "    buf = sa_vec_u8_extend_packed(buf, STR_PTR(s%d) as ptr, str_len(s%d));\n", i, i)
+		fmt.Fprintf(&b, "    buf[%d] = STR_PTR(s%d) as u64;\n", 2*i, i)
+		fmt.Fprintf(&b, "    buf[%d] = str_len(s%d);\n", 2*i+1, i)
 	}
-	b.WriteString("    return sa_io_write_all(handle, VEC_AS_PTR(buf), len(buf) as u64);\n}\n")
+	fmt.Fprintf(&b, "    return sa_io_writev_all(handle, &buf, %d, 16);\n}\n", n)
 	return b.String()
 }
 

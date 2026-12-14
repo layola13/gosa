@@ -1524,7 +1524,7 @@ func TestScanOptOracle(t *testing.T) {
 				"__gosla_write_concat3(",
 				"fn __gosla_write_concat3",
 				"fn __gosla_write_concat4",
-				"sa_io_write_all(handle, VEC_AS_PTR(buf), len(buf) as u64)",
+				"sa_io_writev_all(handle, &buf, 4, 16)",
 			},
 		},
 		{
