@@ -2,45 +2,50 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"strings"
 )
 
-// Muse 53354: x=x[:0] VEC_CLEAR semantics vs go oracle.
+func idx(hay, ndl string, from int, fold bool) int {
+	if from > len(hay) {
+		return -1
+	}
+	h, n := hay, ndl
+	if fold {
+		h, n = strings.ToLower(hay), strings.ToLower(ndl)
+	}
+	r := strings.Index(h[from:], n)
+	return r
+}
+func last(hay, ndl string, from int) int {
+	if from > len(hay) {
+		from = len(hay)
+	}
+	return strings.LastIndex(hay[:from], ndl)
+}
 func main() {
-	parts := []string{}
-	parts = append(parts, "a")
-	parts = append(parts, "bb")
-	parts = parts[:0]
-	fmt.Fprintln(os.Stderr, len(parts))
-	parts = append(parts, "ccc")
-	parts = append(parts, "dddd")
-	fmt.Fprintln(os.Stderr, len(parts), parts[0], parts[1])
-	parts = parts[:0]
-	parts = parts[:0]
-	fmt.Fprintln(os.Stderr, len(parts))
-	nums := []int{}
-	nums = append(nums, 7)
-	nums = append(nums, 8)
-	nums = nums[:0]
-	fmt.Fprintln(os.Stderr, len(nums))
-	nums = append(nums, 9)
-	fmt.Fprintln(os.Stderr, len(nums), nums[0])
-	empty := []string{}
-	empty = empty[:0]
-	fmt.Fprintln(os.Stderr, len(empty))
-	empty = append(empty, "x")
-	fmt.Fprintln(os.Stderr, len(empty), empty[0])
-	big := []string{}
-	i := 0
-	for i < 200 {
-		big = append(big, "line")
-		i = i + 1
-	}
-	big = big[:0]
-	i = 0
-	for i < 200 {
-		big = append(big, "next")
-		i = i + 1
-	}
-	fmt.Fprintln(os.Stderr, len(big), big[0], big[199])
+	hay := "xx needle-xyz yy 0123456789 zz needle-xyz ww 0123456789"
+	hay2 := "QQaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabcdefRRbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcdefgSSccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccdefghTTdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddefghiUU"
+	fmt.Println(idx(hay, "needle-xyz", 0, false))
+	fmt.Println(idx(hay, "0123456789", 0, false))
+	fmt.Println(idx(hay, "needle-xyz", 4, false))
+	fmt.Println(idx(hay, "0123456789", 14, false))
+	fmt.Println(idx(hay, "zz", 0, false))
+	fmt.Println(idx(hay, "needle-xyz", 0, false))
+	fmt.Println(idx(hay, "0123456789", 0, false))
+	fmt.Println(idx(hay2, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabcdef", 0, false))
+	fmt.Println(idx(hay2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcdefg", 0, false))
+	fmt.Println(idx(hay2, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabcdef", 0, false))
+	fmt.Println(idx(hay2, "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccdefgh", 0, false))
+	fmt.Println(idx(hay2, "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddefghi", 0, false))
+	fmt.Println(idx(hay2, "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccdefgh", 0, false))
+	fmt.Println(idx(hay, "NEEDLE-XYZ", 0, true))
+	fmt.Println(idx(hay, "0123456789", 0, true))
+	fmt.Println(idx(hay, "NEEDLE-XYZ", 0, true))
+	fmt.Println(last(hay, "needle-xyz", 1000))
+	fmt.Println(last(hay, "0123456789", 1000))
+	fmt.Println(last(hay, "needle-xyz", 1000))
+	fmt.Println(idx(hay, "", 0, false))
+	fmt.Println(idx(hay, "needle-xyz", 1000, false))
+	fmt.Println(idx(hay, "z", 0, false))
+	fmt.Println(idx(hay, "absent-qq", 0, false))
 }

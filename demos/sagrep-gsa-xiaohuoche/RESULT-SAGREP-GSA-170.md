@@ -1313,3 +1313,89 @@ pattern sharing; Fprint string operand not fused;
 ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat
 not emitter-wired; fs policy legacy-deny (ruili line).
+
+## Segment 53398: skip-table sharing (2026-12-14)
+
+Determination DM 53415. Probe p_det7 (100MB high, 625k
+hits, interleaved medians 13 rounds discard first, load
+~2.4, rg-high 95.4ms, stdout /dev/null,
+SA_POLICY_ALLOW_ALL=1; all Index shapes use an advancing
+pos variable so the emitter fuses text[pos:] into
+sa_string_index_rel direct extern, helper calls 0):
+read 79.1, pair 129.6, hit0 107.0, hit0slice 104.6,
+hit0copy 103.4, thrash 122.0, len2 117.6, len32 124.4,
+len64 110.2, len65 177.6, nlhit 106.5; sagrep-high
+302.1, sagrep-c 171.8, sagrep-i 1016.8. Increments:
+hit0-read 27.9ms/625k ~44.6ns/call (extern + counters
+x2 + cache-hit content compare 10B + eql 10B + loop);
+hit0copy ~ hit0 (same content, different ptr: content
+key confirmed); len2/32/64 no monotone difference
+(content compare below noise, <=~16ns); thrash-hit0copy
+18.6ms ~27ns/call rebuild penalty (256B splat + store,
+single-entry cache alternating two needles rebuilds
+every call); len65-len64 67.4ms ~108ns/call (needles
+over 64B paid the local [256]usize table path);
+pair-read 50.5ms ~80.8ns/hit. Counters p_stats: calls
+3, hit 1, miss 2, len1 1, fold 1, last 0; hot path
+fast implementation 100% by construction + counters.
+Identity keying / pattern handle would save only the
+content compare, measured ~0 (<=~5ns/call, <=3ms on
+high ~1%), and ptr-reuse false-hit risk remains
+(53088 conclusion reproduced): not done. Real
+penalties: alternating-needle rebuild and >64B local
+table (sagrep needle is user-supplied, can exceed
+64B). Sagrep main path never alternates multi-byte
+needles (needle + len1 newline + LastIndexByte are
+separate), so eight-grid parity expected.
+Implementation: sci runtime three caches (index/fold/
+last) become two-entry MRU (check mru slot, then other;
+miss rebuilds into the other slot, first needle lands
+in slot 0; no copy swap), cache cap 64 -> 255 (u8
+skip-table limit, needle buffer 255B; longer needles
+keep the local-table path), SkipCache field order
+skip/len/ndl. Lookup/victim helpers sit AFTER the
+horspool loops: placing them before horspoolIndex
+shifted hot-loop alignment and cost sagrep-mid ~+7%
+same-window across variant bisection (single-slot,
+cap64, and field-order variants all reproduced it;
+rebuilt-old binary was md5-identical to old, ruling
+out rebuild luck); after-placement is parity (mid
++1.8% recheck). Windows w07 mirror identical; JS shim
+three functions get the two-slot MRU mirror. Content
+compare retained, no false-hit; empty needle,
+from>len, fold, len1, >255 paths preserved.
+Correctness: p_new probe (alternating needles with
+eviction, len65/100/255/256 needles, fold alternate,
+last alternate, empty, from>len, len1, absent)
+byte-equal vs go run oracle; stats hand-count matches
+(calls 16, hit 6, miss 13, len1 1, fold 3, last 3);
+JS shim under node ALL PASS; high+mid output cmp
+byte-equal old/new (625000 lines high); verify 43/44
+(S1 empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved (load 2.76->2.82,
+rg-high 77.4, rg-mid 86.9): sagrep-high 301.7->291.5
+(0.966x), sagrep-mid 323.1->334.3 (1.034x), sagrep-c
+164.9->169.1 (1.025x), sagrep-i 1004.0->980.2
+(0.976x), sagrep-n 2430.3->2475.6 (1.019x); probe
+thrash 119.6->112.8 (0.944x), len65 177.5->110.0
+(0.620x), hit0 100.9->104.4 (1.034x), pair
+122.8->132.3 (1.077x median, min parity 115.3/117.8,
+load noise).
+Eight-grid old/new repeats 15 (load 2.68->3.43):
+low 149.636->154.896/4.65x rg, high
+377.739->383.701/2.82x, high/-c 166.567->175.839/
+2.69x, high/-i 1081.267->1108.530/5.48x, sci src/-r
+51.110->50.620/4.43x, 5000 small/-r 84.423->88.829/
+4.89x, sci src/-l 30.350->29.482/3.04x, sci
+src/--files 7.527->7.450/1.17x. -c +5.6% and
+5000-r +5.2% in the bench window are load noise
+(same-window -c recheck +2.5%); no grep/bgrep tie, no
+reward claim.
+Residuals: parts append+slice+reset ~87ns/append,
+clear/set_len measured worse (53354); writev to file
+sink slower than concat copy (fd-type query); Fprint
+string operand not fused; --files walk itself; stdin
+string(data) copy; S1; -i ASCII; needle-newline; i32
+index cap 2GiB; periodic-adversarial O(n*m);
+strings.LastIndex/Repeat not emitter-wired; fs policy
+legacy-deny (ruili line).
