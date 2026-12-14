@@ -6,53 +6,47 @@ import (
 	"strings"
 )
 
-// Muse 53716 probe: ToLower extern route + lowerView fold shape.
-// Byte-equal vs go run oracle (stdout+stderr).
-func scan(text string, needle string, flagI bool) int {
-	search := text
-	if flagI {
-		search = strings.ToLower(text)
-	}
-	count := 0
-	pos := 0
-	for {
-		rel := strings.Index(search[pos:], needle)
-		if rel < 0 {
-			break
-		}
-		count = count + 1
-		pos = pos + rel + len(needle)
-	}
-	return count
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	digits := "0123456789"
-	s := digits[:0]
-	for n > 0 {
-		d := n - (n/10)*10
-		s = digits[d:d+1] + s
-		n = n / 10
-	}
-	return s
-}
-
+// Muse 53794 probe: memchr index_of/fold edge cases + slice-chain
+// WriteString fusion. Byte-equal vs go run oracle.
 func main() {
-	fmt.Println("lower1 " + strings.ToLower("AbC XYz 09 !@#"))
-	fmt.Println("lower2 [" + strings.ToLower("") + "]")
-	fmt.Println("lower3 " + strings.ToLower("already lower"))
-	fmt.Println("len " + itoa(len(strings.ToLower("ABC DEF"))))
-	fmt.Println("scan-i " + itoa(scan("Needle NEEDLE needle NeEdLe", "needle", true)))
-	fmt.Println("scan-plain " + itoa(scan("Needle NEEDLE needle NeEdLe", "needle", false)))
-	fmt.Println("scan-empty-hay " + itoa(scan("", "x", true)))
-	fmt.Println("index-empty-needle " + itoa(strings.Index("abc", "")))
-	if strings.Contains(strings.ToLower("AbC"), "b") {
-		fmt.Println("contains-i true")
-	} else {
-		fmt.Println("contains-i false")
+	hays := []string{
+		"", "a", "ab", "needle-xyz", "xneedle-xyz", "needle-xyzneedle-xyz",
+		"NEEDLE-XYZ", "Needle-Xyz", "zzzzzzzzzz", "eeeeeeeeee",
+		"abcabcabcab", "aaaaabaaaaab", "the the the", "xyz",
 	}
-	fmt.Fprintln(os.Stderr, "errline "+strings.ToLower("ERR"))
+	ndls := []string{
+		"", "a", "z", "ab", "needle-xyz", "NEEDLE-XYZ", "eeee",
+		"abcab", "aaaaab", "the", "xyz", "longer-than-hay-needle",
+	}
+	for _, h := range hays {
+		for _, n := range ndls {
+			fmt.Println(strings.Index(h, n))
+			if strings.Contains(h, n) {
+				fmt.Println(1)
+			} else {
+				fmt.Println(0)
+			}
+		}
+	}
+	// Fold shape: lowerView alias + conditional ToLower, Index only.
+	for _, h := range hays {
+		search := h
+		search = strings.ToLower(search)
+		fmt.Println(strings.Index(search, "needle-xyz"))
+		fmt.Println(strings.Index(search, "abcab"))
+	}
+	// Slice-chain WriteString: same-base slices, implicit bounds,
+	// empty slice, adjacent and overlapping ranges.
+	text := "0123456789abcdefghijklmnopqrstuvwxyz"
+	os.Stdout.WriteString(text[0:5] + text[5:10] + text[10:10] + text[20:26])
+	os.Stdout.WriteString("\n")
+	os.Stdout.WriteString(text[:3] + text[33:] + text[3:3])
+	os.Stdout.WriteString("\n")
+	se := []int{0, 5, 5, 10, 10, 15, 15, 20}
+	os.Stdout.WriteString(text[se[0]:se[1]] + text[se[2]:se[3]] + text[se[4]:se[5]] + text[se[6]:se[7]])
+	os.Stdout.WriteString("\n")
+	// Mixed chain keeps generic path.
+	prefix := "P:"
+	os.Stdout.WriteString(prefix + text[0:5] + text[5:10] + "\n")
+	fmt.Fprintln(os.Stderr, "probe-done")
 }

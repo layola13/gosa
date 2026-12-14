@@ -1776,3 +1776,79 @@ S1; -i ASCII-only folding (non-ASCII exact, no Unicode
 fold); needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat not
 emitter-wired; fs-policy legacy-deny (ruili line).
+
+## Segment 53794: high scan kernel (2026-12-14)
+
+Determination DM 53817. p_det12/p_det12b decomposition, 100MB
+high, 625k hits, interleaved medians 13 rounds discard first,
+load 2.8->3.2, /dev/null: empty 2.330, read 84.217, readbin
+96.099, scanplain 159.707, pair 180.550, pairlast 190.768,
+pairslice 243.269, pairflush 299.733, sagrep-high 311.521,
+sagrep-c 169.170, rg-high 94.945. Variant window (load
+3.1->3.2): read 76.344, scanplain 154.959, pairlast 168.372,
+pairint 197.026, pairslice 232.682, pairintflush 271.549,
+pairflush 293.327, sagrep-high 300.000, rg-high 87.330.
+Decomposition of high 311.5 (= pairflush 299.7 + readbin
+delta 11.9, exact): read 84 + NUL binary scan 12 + needle
+Index loop 76 (121ns/hit, Horspool scalar skip + full-needle
+eql at 160B stride, ~1.3GB/s) + newline Index 21 +
+LastIndexByte 10 + str_slice copy + parts append 53
+(84ns/hit) + writev flush 56 (50MB in 9766 calls).
+Implementation, three cuts: (A) sci runtime
+sa_string_index_of/_fold locate candidates by vectorised
+last-byte search (std.mem.indexOfScalarPos; fold searches
+both cases with the alt scan bounded to the window before
+the last-byte candidate -- an unbounded alt scan per call
+measured quadratic, 74ms vs 10ms at 1MB) and verify first
+byte + eql; 32 candidates inside 1024 bytes (common last
+byte, e.g. 'r' in source text, where per-candidate vector
+restarts measured sci src/-r +38%) falls back to Horspool
+with the cached skip table for the rest of the call.
+Windows w07 + JS shim mirrors. (B) gosa emitter: a
+WriteString chain of slices of one base string fuses into
+__gosla_write_slice_concatN, building writev iovecs from
+the base buffer + bounds (clamped) with no str_slice
+materialisation; oracle case write_slice_concat_fused.
+(C) main.go plain shape collects (start,end) int pairs and
+flushes as a slice chain over text; -n/multi keep parts, a
+final unterminated line keeps the parts path.
+Correctness: p_new probe (Index/Contains/fold edge cases,
+slice-chain shapes) stdout+stderr byte-equal vs go run
+oracle; JS shim under node ALL PASS; high/mid/-i/-ic/-c/-n/
+--files output cmp byte-equal old/new (625000 lines high/
+mid/-i/-n, 507 --files); non-ASCII -i cmp byte-equal (1000
+lines); verify 43/44 (25/26 + 13/13 + 5/5, S1 empty-argv
+only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved 15 rounds (host steal
+inflated absolutes ~3.5x, rg-high median 297; ratios are
+the signal): high 0.688x, mid 0.663x, -c 0.844x, -i
+0.708x, -ic 0.851x, -n 1.020x, --files 1.073x median with
+min parity, det12 scanplain 0.696x, pairflush 0.981x.
+Eight-grid old/new repeats 15 (load 1.97->10.14, contention
+spike mid-bench, absolutes inflated): low
+508.503->396.769/3.64x rg, high 1676.389->1191.200/2.33x,
+high/-c 692.533->596.811/1.98x, high/-i
+1676.124->1290.772/1.44x, sci src/-r 195.499->197.691/
+2.56x, 5000 small/-r 215.985->218.674/2.44x, sci src/-l
+101.136->99.638/8.62x, sci src/--files 4.498->5.928/
+0.69x. Suspicious cells rechecked interleaved 31 rounds:
+sci/-r 0.733x, -l 0.884x, --files 1.049x median with min
+parity (3.73/3.74); no cell regressing beyond 5% after
+recheck. No grep/bgrep tie, no reward claim.
+Residuals: read 84ms/100MB (ReadFile copy, rg mmaps); NUL
+binary scan 12ms; writev flush 56ms (50MB kernel copy +
+625k iovecs); int-pair appends 46ns/hit; newline Index +
+LastIndexByte 31ms combined (line-bounds fusion
+candidate); fold candidate verify scalar; ToLower extern
+scalar + alloc/copy when materialised; raw walk
+~800ns/entry; Vec push + boxed DirEntry ~241ns/entry;
+exec+runtime floor ~1.74ms empty-main; broken-symlink
+root rc divergence (FileInfo.Mode() unwired); parts append
+~87ns/append on -n/multi shapes; writev to file sink
+slower than concat copy (fd-type query); single-piece
+write_all ~0.94us/call; fmt.Println multi-arg refused;
+Fprint float operands refused; stdin string(data) copy;
+S1; -i ASCII-only folding; needle-newline; i32 index cap
+2GiB; periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; fs-policy legacy-deny
+(ruili line).

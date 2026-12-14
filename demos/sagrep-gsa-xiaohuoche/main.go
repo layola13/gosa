@@ -104,6 +104,15 @@ func scanSource(text string, needle string, nameLines string, multi bool, flagN 
 	}
 	count := 0
 	parts := []string{}
+	// 53794 high scan kernel: the plain shape (no -n, single
+	// source) collects (start, end) int pairs instead of line
+	// strings, and flushes as a slice chain over text, so the
+	// emitter builds iovecs from the text buffer directly
+	// (__gosla_write_slice_concat64) with no per-line str_slice
+	// copy or Str append. -n/multi shapes keep parts (prefix
+	// concat). A final line without newline keeps the parts
+	// path (it needs the appended newline).
+	se := []int{}
 	prefix := nameLines + ":"
 	pos := 0
 	ln := 1
@@ -145,7 +154,8 @@ func scanSource(text string, needle string, nameLines string, multi bool, flagN 
 			} else if multi {
 				parts = append(parts, prefix+text[start:end]+"\n")
 			} else if end < len(text) {
-				parts = append(parts, text[start:end+1])
+				se = append(se, start)
+				se = append(se, end+1)
 			} else {
 				parts = append(parts, text[start:end]+"\n")
 			}
@@ -154,6 +164,10 @@ func scanSource(text string, needle string, nameLines string, multi bool, flagN 
 		// fused write-concat (emitter __gosla_write_concat64),
 		// so the parts Vec stays small and one syscall carries
 		// 64 lines; remainder flushes below in concat16 batches.
+		if len(se) == 128 {
+			os.Stdout.WriteString(text[se[0]:se[1]] + text[se[2]:se[3]] + text[se[4]:se[5]] + text[se[6]:se[7]] + text[se[8]:se[9]] + text[se[10]:se[11]] + text[se[12]:se[13]] + text[se[14]:se[15]] + text[se[16]:se[17]] + text[se[18]:se[19]] + text[se[20]:se[21]] + text[se[22]:se[23]] + text[se[24]:se[25]] + text[se[26]:se[27]] + text[se[28]:se[29]] + text[se[30]:se[31]] + text[se[32]:se[33]] + text[se[34]:se[35]] + text[se[36]:se[37]] + text[se[38]:se[39]] + text[se[40]:se[41]] + text[se[42]:se[43]] + text[se[44]:se[45]] + text[se[46]:se[47]] + text[se[48]:se[49]] + text[se[50]:se[51]] + text[se[52]:se[53]] + text[se[54]:se[55]] + text[se[56]:se[57]] + text[se[58]:se[59]] + text[se[60]:se[61]] + text[se[62]:se[63]] + text[se[64]:se[65]] + text[se[66]:se[67]] + text[se[68]:se[69]] + text[se[70]:se[71]] + text[se[72]:se[73]] + text[se[74]:se[75]] + text[se[76]:se[77]] + text[se[78]:se[79]] + text[se[80]:se[81]] + text[se[82]:se[83]] + text[se[84]:se[85]] + text[se[86]:se[87]] + text[se[88]:se[89]] + text[se[90]:se[91]] + text[se[92]:se[93]] + text[se[94]:se[95]] + text[se[96]:se[97]] + text[se[98]:se[99]] + text[se[100]:se[101]] + text[se[102]:se[103]] + text[se[104]:se[105]] + text[se[106]:se[107]] + text[se[108]:se[109]] + text[se[110]:se[111]] + text[se[112]:se[113]] + text[se[114]:se[115]] + text[se[116]:se[117]] + text[se[118]:se[119]] + text[se[120]:se[121]] + text[se[122]:se[123]] + text[se[124]:se[125]] + text[se[126]:se[127]])
+			se = []int{}
+		}
 		if len(parts) == 64 {
 			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47] + parts[48] + parts[49] + parts[50] + parts[51] + parts[52] + parts[53] + parts[54] + parts[55] + parts[56] + parts[57] + parts[58] + parts[59] + parts[60] + parts[61] + parts[62] + parts[63])
 			parts = []string{}// 53159/53354: pop-loop +14%, VEC_CLEAR retained-cap also slower than fresh Vec (append 1.24x), keep reset
@@ -162,6 +176,18 @@ func scanSource(text string, needle string, nameLines string, multi bool, flagN 
 			break
 		}
 		pos = end + 1
+	}
+	// Plain-shape remainder flushes before parts: the only parts
+	// entry in that shape is a final unterminated line, which
+	// follows every se line in the source.
+	si2 := 0
+	for si2+32 <= len(se) {
+		os.Stdout.WriteString(text[se[si2+0]:se[si2+1]] + text[se[si2+2]:se[si2+3]] + text[se[si2+4]:se[si2+5]] + text[se[si2+6]:se[si2+7]] + text[se[si2+8]:se[si2+9]] + text[se[si2+10]:se[si2+11]] + text[se[si2+12]:se[si2+13]] + text[se[si2+14]:se[si2+15]] + text[se[si2+16]:se[si2+17]] + text[se[si2+18]:se[si2+19]] + text[se[si2+20]:se[si2+21]] + text[se[si2+22]:se[si2+23]] + text[se[si2+24]:se[si2+25]] + text[se[si2+26]:se[si2+27]] + text[se[si2+28]:se[si2+29]] + text[se[si2+30]:se[si2+31]])
+		si2 = si2 + 32
+	}
+	for si2+1 < len(se) {
+		os.Stdout.WriteString(text[se[si2]:se[si2+1]])
+		si2 = si2 + 2
 	}
 	mi := 0
 	for mi+16 <= len(parts) {
