@@ -1142,3 +1142,80 @@ fused; --files walk itself; stdin string(data) copy; S1;
 -i ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat
 not emitter-wired; fs policy legacy-deny (ruili line).
+
+## Segment 53229: print concat writev (2026-12-14)
+
+Determination DM 53252. Probe p_det5 (100MB high, 625k
+hits, interleaved medians 13 rounds discard first, load
+~3.8, rg-high 96.1ms, stdout /dev/null,
+SA_POLICY_ALLOW_ALL=1): read 102.4, pair 303.4, scanparts
+275.1, scanconcat 378.1, scanconcat16 689.6, scanperpart
+911.0, concatonly 185.1, writeonly 114.8, perpartonly
+734.4, strconcat 377.5; mid scanparts 314.9, scanconcat
+401.0; sagrep-high 312.7, sagrep-c 175.7, sagrep-mid
+336.4. Probe helper shape differs from sagrep body, only
+increments trusted: concatonly-writeonly 70.3ms per 9766
+flushes = 7.2us/flush, ~112ns/operand (64 extend_packed
++ 5120B copy + Vec growth). Flush copy estimated
+22-27% of sagrep-high. Per-part write rejected (911ms).
+No-flush variant measured 97.1ms = pure read, judged
+DCE-invalid. Hot path unchanged: scan needle/newline
+both sa_string_index_rel direct extern, fast-path hit
+100% by construction (52999 counters).
+Implementation: sci sa_io_writev_all(handle, base, count,
+stride) extern: io_plan writevHandle resolves fd via
+registry (fd/file_fd/std_out/std_err, invalid error),
+loops lxWritev over partial writes, 1024-entry chunks;
+stride==16 fast path passes caller iovec array straight
+to writev with no rebuild copy (partial-write remainder
+copied; caller array may be mutated on partial).
+Windows w10 mirror loops sa_io_write_all per entry;
+sa_std.h + io/io.sai decls; JS shim gathers {ptr,len}
+pairs at stride, handle 1 stdout / 2 stderr / else rc 1.
+gosa writeConcatHelper: stack [u64;2n] {ptr,len} pairs +
+one sa_io_writev_all, replacing Vec<u8> + 64
+extend_packed + sa_io_write_all. Dead ends measured:
+Vec<Str> elements are 8-byte handles, not inline Str
+(first build wrote struct bytes, segfault); Vec<u64>
+128 pushes 1.059x high; reserve+push 1.026x; PTR_WRITE
+into reserved Vec parity high, mid 1.061x; stack array
+parity; only the stride-16 no-copy runtime fast path
+turned it into a small win. Oracle fragment in
+eval_order_test.go updated to writev call.
+Correctness: p_new probe (concat3/empty/slice operands,
+stderr concat, concat64+newline 65 operands nested
+remainder, concat16, fmt.Println) byte-equal vs go run
+oracle, stderr err-line; JS shim under node all pass
+(stdout/stderr/bad-handle); high+mid+long (800B lines)
+output cmp byte-equal old vs new (625000 lines high);
+verify 43/44 (S1 empty-argv only); go test ./cmd/gosla
+PASS.
+Same-window old/new interleaved (load 2.2->2.4; rg-high
+93.9, rg-mid 97.8): sagrep-high 312.9->306.9 (0.981x),
+sagrep-mid 341.9->338.6 (0.991x), sagrep-c 175.1->169.9
+(0.971x), sagrep-i 1057.7->1023.9 (0.968x), sagrep-n
+2525.6->2537.2 (1.005x). Long-line 800B devnull parity
+376.1->375.5; to real file high 363.2->374.5 and long
+399.7->417.6 (writev iovec iteration costs more than
+the saved copy when kernel copies to page cache; honest
+negative). Determination's 70ms estimate mostly eaten
+by kernel writev per-iovec cost: net ~2% on /dev/null
+high, not 22%.
+Eight-grid old/new (repeats 15, load 2.6->1.8): low
+142.421->142.184/4.52x rg, high 359.174->374.811/2.91x
+(+4.4% grid window; same-window interleaved showed
+0.981x, load noise), high/-c 174.471->172.719/2.33x,
+high/-i 1120.056->1113.500/5.61x, sci src/-r
+58.501->56.921/4.82x, 5000 small/-r 99.773->94.799/
+4.73x, sci src/-l 35.056->34.719/3.30x, sci src/--files
+8.453->8.530/1.14x. No cell regressing >5%; no
+grep/bgrep tie, no reward claim.
+Residuals: parts append+slice+reset 61ns/hit (Vec
+set_len/clear extern would remove); writev to file sink
+slower than concat copy (sink-dependent choice would
+need fd-type query); skip-table pattern sharing; Fprint
+string operand not fused; --files walk itself; stdin
+string(data) copy; S1; -i ASCII; needle-newline; i32
+index cap 2GiB; periodic-adversarial O(n*m);
+strings.LastIndex/Repeat not emitter-wired; fs policy
+legacy-deny (ruili line).
