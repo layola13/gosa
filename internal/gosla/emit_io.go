@@ -1510,6 +1510,22 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 			// Arity capped at 64; longer chains keep the leftmost
 			// remainder as one nested concat operand.
 			if ops, ok := e.flattenConcatChain(c.Args[0], 64); ok {
+				// 53794 high scan kernel: a chain of slices of one
+				// base string (text[a:b]+text[c:d]+...) fuses into
+				// __gosla_write_slice_concatN, which builds iovecs
+				// straight from the base buffer + bounds. The
+				// generic path materialises each slice through
+				// str_slice (alloc + copy + registry, ~84ns/line
+				// with the parts append at 625k hits).
+				if base, bounds, ok := e.sliceChainBounds(ops); ok {
+					if e.needWriteSliceConcat == nil {
+						e.needWriteSliceConcat = map[int]bool{}
+					}
+					e.needWriteSliceConcat[len(ops)] = true
+					rc := e.tmp()
+					e.line("let %s: i32 = __gosla_write_slice_concat%d(%s, %s, %s);", rc, len(ops), handle, base, strings.Join(bounds, ", "))
+					return "", true, nil
+				}
 				parts := make([]string, len(ops))
 				for i, op := range ops {
 					v, err := e.strExpr(op)
@@ -1725,6 +1741,89 @@ func (e *emitter) emitHelpers() {
 			e.sb.WriteString(writeConcatHelper(n))
 		}
 	}
+	for n := 2; n <= 64; n++ {
+		if e.needWriteSliceConcat[n] {
+			e.useStr = true
+			e.useIo = true
+			e.sb.WriteString(writeSliceConcatHelper(n))
+		}
+	}
+}
+
+// sliceChainBounds reports whether every operand is a slice of the
+// same simple string base (53794). Bounds are emitted as u64 texts
+// in operand order (lo, hi, lo, hi, ...); implicit bounds take 0 /
+// str_len(base), matching sliceExpr. The base text is emitted once
+// as the helper's base argument; simpleStrBase guarantees the
+// repeated bound-side base reference is side-effect-free.
+func (e *emitter) sliceChainBounds(ops []ast.Expr) (string, []string, bool) {
+	base := ""
+	bounds := make([]string, 0, 2*len(ops))
+	for _, op := range ops {
+		se, ok := op.(*ast.SliceExpr)
+		if !ok || se.Slice3 || se.Max != nil || !simpleStrBase(se.X) {
+			return "", nil, false
+		}
+		xt := e.info.TypeOf(se.X)
+		if xt == nil || !e.isString(xt) {
+			return "", nil, false
+		}
+		b, err := e.strExpr(se.X)
+		if err != nil {
+			return "", nil, false
+		}
+		if base == "" {
+			base = b
+		} else if b != base {
+			return "", nil, false
+		}
+		lo := "0 as u64"
+		if se.Low != nil {
+			l, err := e.expr(se.Low)
+			if err != nil {
+				return "", nil, false
+			}
+			lo = fmt.Sprintf("%s as u64", l)
+		}
+		hi := fmt.Sprintf("str_len(%s)", base)
+		if se.High != nil {
+			h, err := e.expr(se.High)
+			if err != nil {
+				return "", nil, false
+			}
+			hi = fmt.Sprintf("%s as u64", h)
+		}
+		bounds = append(bounds, lo, hi)
+	}
+	return base, bounds, true
+}
+
+// writeSliceConcatHelper renders __gosla_write_slice_concatN for
+// fused WriteString slice chains (53794): iovecs point straight
+// into the base buffer at each operand's bounds, so no str_slice
+// copy is materialised. Bounds clamp to the base length (and hi
+// to lo) instead of Go's slice panic; valid ranges write exactly
+// the concatenated slices in one sa_io_writev_all.
+func writeSliceConcatHelper(n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nfn __gosla_write_slice_concat%d(handle: u64, base: Str", n)
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, ", s%d: u64, e%d: u64", i, i)
+	}
+	fmt.Fprintf(&b, ") -> i32 {\n    let buf: [u64; %d] = [0; %d];\n", 2*n, 2*n)
+	b.WriteString("    let blen: u64 = str_len(base);\n")
+	b.WriteString("    let bptr: u64 = STR_PTR(base) as u64;\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "    let lo%d: u64 = s%d;\n", i, i)
+		fmt.Fprintf(&b, "    if lo%d > blen { lo%d = blen; };\n", i, i)
+		fmt.Fprintf(&b, "    let hi%d: u64 = e%d;\n", i, i)
+		fmt.Fprintf(&b, "    if hi%d > blen { hi%d = blen; };\n", i, i)
+		fmt.Fprintf(&b, "    if hi%d < lo%d { hi%d = lo%d; };\n", i, i, i, i)
+		fmt.Fprintf(&b, "    buf[%d] = bptr + lo%d;\n", 2*i, i)
+		fmt.Fprintf(&b, "    buf[%d] = hi%d - lo%d;\n", 2*i+1, i, i)
+	}
+	fmt.Fprintf(&b, "    return sa_io_writev_all(handle, &buf, %d, 16);\n}\n", n)
+	return b.String()
 }
 
 // flattenConcatChain splits a left-nested string + chain into its

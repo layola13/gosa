@@ -1545,6 +1545,16 @@ func TestScanOptOracle(t *testing.T) {
 			},
 		},
 		{
+			// 53794: same-base slice chain fuses into slice-concat
+			// iovecs, no str_slice materialisation.
+			name:   "write_slice_concat_fused",
+			source: "package main\nimport \"os\"\nfunc main() { t := \"0123456789\"; se := []int{0, 3, 3, 7}; os.Stdout.WriteString(t[se[0]:se[1]] + t[se[2]:se[3]] + t[7:]) }\n",
+			wantInSLA: []string{
+				"__gosla_write_slice_concat3(",
+				"fn __gosla_write_slice_concat3",
+			},
+		},
+		{
 			// 53484: Fprintln pieces gather-write once.
 			name:   "fprintln_fused",
 			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { a := \"pre\"; fmt.Fprintln(os.Stdout, a, 42) }\n",

@@ -58,6 +58,7 @@ type emitter struct {
 	needI64Str            bool            // emit __gosla_i64_str
 	needConcat            map[int]bool    // emit __gosla_str_concatN for flattened + chains (scan-opt 49743)
 	needWriteConcat       map[int]bool    // emit __gosla_write_concatN for WriteString + chains (52726)
+	needWriteSliceConcat  map[int]bool    // emit __gosla_write_slice_concatN for WriteString slice chains (53794)
 	strVars               map[string]bool // locals currently holding Str values (vs native String)
 	strTargets            map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue          []string        // one entry per loop; range loops carry an increment
