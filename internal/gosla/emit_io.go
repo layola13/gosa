@@ -131,6 +131,26 @@ func (e *emitter) classifyIOCall(c *ast.CallExpr) (ioKind, bool) {
 	return ioNone, false
 }
 
+// Scan-pair wall (Muse 52999): the emitted __gosla_str_index_from
+// SLA helper call itself costs ~0.34us (p_det3 idxempty-read:
+// 210ms/625k with nn==0 early return, never reaching the extern),
+// more than the extern + skip-cache compare + Horspool entry
+// (~0.17-0.23us). Dense-hit scans pay it twice per hit (needle +
+// newline Index). For pure hay/needle expressions (ident, literal,
+// field/index chain: evaluating the header text twice for
+// STR_PTR/STR_LEN is side-effect-free) inline a direct call to
+// the runtime sa_string_index_rel, which carries the helper's
+// full semantics (relative offset, -1 absent, empty needle 0,
+// from>len -1) plus the fold dispatch. Non-pure shapes keep the
+// helper so arguments still evaluate exactly once.
+func (e *emitter) indexRelInline(hay, needle ast.Expr, a, b, from, fold string) (string, bool) {
+	if !e.pureExpr(hay) || !e.pureExpr(needle) {
+		return "", false
+	}
+	e.useStringSai = true
+	return fmt.Sprintf("(sa_string_index_rel(STR_PTR(%s), STR_LEN(%s), STR_PTR(%s), STR_LEN(%s), %s as u64, %s) as i64)", a, a, b, b, from, fold), true
+}
+
 // callIOSelector dispatches the IO-unlock selector calls. It returns
 // handled=false when the selector is not an IO-unlock call (the caller
 // falls through to the existing dispatch). os.Exit is statement-level:
@@ -177,12 +197,24 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 					return "", true, err
 				}
 				if lv := e.lowerViewOf(se.X); lv != nil {
+					if rel, ok := e.indexRelInline(se.X, c.Args[1], a, b, from, lv.flagVar); ok {
+						if name == "Contains" {
+							return rel + " >= 0", true, nil
+						}
+						return rel, true, nil
+					}
 					e.needStrIndexMaybeFold = true
 					e.useStringSai = true
 					if name == "Contains" {
 						return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, %s, %s) >= 0", a, b, from, lv.flagVar), true, nil
 					}
 					return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, %s, %s)", a, b, from, lv.flagVar), true, nil
+				}
+				if rel, ok := e.indexRelInline(se.X, c.Args[1], a, b, from, "false"); ok {
+					if name == "Contains" {
+						return rel + " >= 0", true, nil
+					}
+					return rel, true, nil
 				}
 				e.needStrIndexFrom = true
 				e.useStringSai = true
@@ -201,12 +233,24 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 			return "", true, err
 		}
 		if lv := e.lowerViewOf(c.Args[0]); lv != nil {
+			if rel, ok := e.indexRelInline(c.Args[0], c.Args[1], a, b, "0", lv.flagVar); ok {
+				if name == "Contains" {
+					return rel + " >= 0", true, nil
+				}
+				return rel, true, nil
+			}
 			e.needStrIndexMaybeFold = true
 			e.useStringSai = true
 			if name == "Contains" {
 				return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, 0, %s) >= 0", a, b, lv.flagVar), true, nil
 			}
 			return fmt.Sprintf("__gosla_str_index_maybe_fold(%s, %s, 0, %s)", a, b, lv.flagVar), true, nil
+		}
+		if rel, ok := e.indexRelInline(c.Args[0], c.Args[1], a, b, "0", "false"); ok {
+			if name == "Contains" {
+				return rel + " >= 0", true, nil
+			}
+			return rel, true, nil
 		}
 		if name == "Contains" {
 			e.needStrContains = true

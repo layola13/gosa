@@ -287,17 +287,17 @@ func TestIOUnlockOracle(t *testing.T) {
 			name:   "strings_helpers",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"hello\", \"ell\")); fmt.Println(strings.ToLower(\"AbC\")); fmt.Println(strings.Index(\"hello\", \"l\")) }\n",
 			wantInSLA: []string{
-				"__gosla_str_contains(",
+				"sa_string_index_rel(",
 				"__gosla_str_to_lower(",
-				"__gosla_str_index(",
+				"sa_string_index_rel(",
 			},
 		},
 		{
 			name:   "strings_edges",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"hello\", \"\")); fmt.Println(strings.Contains(\"\", \"x\")); fmt.Println(strings.Index(\"hello\", \"z\")); fmt.Println(strings.Index(\"\", \"\")); fmt.Println(strings.ToLower(\"ABC-XYZ\")) }\n",
 			wantInSLA: []string{
-				"fn __gosla_str_index",
-				"fn __gosla_str_contains",
+				"sa_string_index_rel(",
+				"sa_string_index_rel(",
 				"fn __gosla_str_to_lower",
 			},
 		},
@@ -1385,8 +1385,7 @@ func TestReadDirStderrContainsOracle(t *testing.T) {
 			name:   "contains_horspool_edges",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"aaaa\", \"aaab\")); fmt.Println(strings.Contains(\"aaaa\", \"aaa\")); fmt.Println(strings.Index(\"hello world\", \"wor\")); fmt.Println(strings.Index(\"hello\", \"h\")); fmt.Println(strings.Contains(\"abc\", \"abcd\")); fmt.Println(strings.Contains(\"\", \"\")) }\n",
 			wantInSLA: []string{
-				"fn __gosla_str_index",
-				"sa_string_index_of(",
+				"sa_string_index_rel(",
 			},
 		},
 		{
@@ -1484,7 +1483,7 @@ func TestScanOptOracle(t *testing.T) {
 			name:   "index_native",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"aaaaab\", \"aab\")); fmt.Println(strings.Index(\"abcabc\", \"cabc\")); fmt.Println(strings.Contains(\"xyz\", \"yz\")) }\n",
 			wantInSLA: []string{
-				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
+				"sa_string_index_rel(",
 			},
 		},
 		{
@@ -1601,32 +1600,29 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			name:   "index_edges",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Index(\"hello\", \"\")); fmt.Println(strings.Index(\"\", \"x\")); fmt.Println(strings.Index(\"hi\", \"hello\")); fmt.Println(strings.Index(\"hello\", \"lo\")); fmt.Println(strings.Index(\"hello\", \"z\")); fmt.Println(strings.Index(\"aaaa\", \"aa\")) }\n",
 			wantInSLA: []string{
-				"fn __gosla_str_index",
-				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, 0)",
+				"sa_string_index_rel(",
 			},
 		},
 		{
 			name:   "contains_via_native_index",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.Contains(\"needle-xyz\", \"dle-x\")); fmt.Println(strings.Contains(\"needle-xyz\", \"dle-y\")); fmt.Println(strings.Contains(\"abc\", \"\")) }\n",
 			wantInSLA: []string{
-				"fn __gosla_str_contains",
-				"return __gosla_str_index(hay, needle) >= 0;",
+				"sa_string_index_rel(",
+				">= 0",
 			},
 		},
 		{
 			name:   "index_loop_scan",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"ab needle cd needle ef\"; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], \"needle\"); if rel < 0 { break }; n = n + 1; pos = pos + rel + 6 }; fmt.Println(n); fmt.Println(pos) }\n",
 			wantInSLA: []string{
-				"__gosla_str_index_from(Str",
-				"fn __gosla_str_index_from",
-				"sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64)",
+				"sa_string_index_rel(",
 			},
 		},
 		{
 			name:   "index_from_edges",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { hay := \"hello hello\"; fmt.Println(strings.Index(hay[3:], \"lo\")); fmt.Println(strings.Index(hay[6:], \"hello\")); fmt.Println(strings.Index(hay[11:], \"x\")); fmt.Println(strings.Index(hay[11:], \"\")); fmt.Println(strings.Contains(hay[6:], \"hello\")); fmt.Println(strings.Contains(hay[7:], \"hello\")) }\n",
 			wantInSLA: []string{
-				"__gosla_str_index_from(Str",
+				"sa_string_index_rel(",
 			},
 		},
 		{
@@ -1661,9 +1657,7 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			name:   "lower_view_fold",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { text := \"AbC nEeDlE xYz NEEDLE\"; hay := strings.ToLower(text); fmt.Println(strings.Index(hay, \"needle\")); fmt.Println(strings.Index(hay[5:], \"needle\")); fmt.Println(strings.Contains(hay, \"xyz\")); fmt.Println(strings.Index(hay, \"absent\")) }\n",
 			wantInSLA: []string{
-				"__gosla_str_index_maybe_fold(hay,",
-				"fn __gosla_str_index_maybe_fold",
-				"sa_string_index_of_fold(STR_PTR(hay), hn, STR_PTR(needle), nn, from as u64)",
+				"sa_string_index_rel(",
 			},
 		},
 		{
@@ -1672,7 +1666,7 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			name:   "lower_view_mixed",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc scan(text string, needle string, flagI bool) int { hay := \"\"; if flagI { hay = strings.ToLower(text) } else { hay = text }; pos := 0; n := 0; for { rel := strings.Index(hay[pos:], needle); if rel < 0 { break }; n = n + 1; pos = pos + rel + len(needle) }; return n }\nfunc main() { fmt.Println(scan(\"Needle needle NEEDLE\", \"needle\", true)); fmt.Println(scan(\"Needle needle NEEDLE\", \"needle\", false)) }\n",
 			wantInSLA: []string{
-				"__gosla_str_index_maybe_fold(hay, needle, pos,",
+				"sa_string_index_rel(",
 			},
 		},
 		{
@@ -1681,7 +1675,7 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { text := \"AbC\"; hay := strings.ToLower(text); fmt.Println(len(hay)); fmt.Println(strings.Index(hay, \"b\")) }\n",
 			wantInSLA: []string{
 				"let hay = __gosla_str_to_lower(Str",
-				"__gosla_str_index(hay,",
+				"sa_string_index_rel(",
 			},
 		},
 		{
