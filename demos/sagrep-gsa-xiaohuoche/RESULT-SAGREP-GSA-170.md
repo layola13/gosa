@@ -925,3 +925,73 @@ fused; --files walk itself; stdin string(data) copy;
 ReadFile read itself; Windows fs page_allocator mirror;
 S1; -i ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m).
+
+## high scan Index pair segment (Muse DM 52861, determination DM 52875)
+
+gsa print segment accepted (af4083de); next wall high scan
+Index pair. Determination probe p_det2 (100MB high, 625k
+hits, interleaved medians 13 rounds first discarded, load
+4.7->2.1, rg-high 397ms ~4.2x calm-window 95, absolutes
+inflated, increments credible): read 321.8, pair
+(needle+newline) 1084.3, needle-only 979.2, nl-only (1.25M
+calls) 796.6, pairshort (6B needle) 1191.1, hit0 (625k
+80B-slice immediate-hit Index) 899.5, miss80 898.0,
+foldpair 1096.4, sagrep-c 1089.4, sagrep-high 1777.1, rg
+397.1. hit0-read = 577.7ms/625k ~0.92us/call: immediate
+hits pay full price, scan gap only needle-hit0 ~80ms;
+pair-needle = 105ms is the 625k newline Index calls
+(~0.17us each, len-1 vectorized). Wall is per-call fixed
+cost of needle Index, not byte scanning, not newline.
+Root cause (source, sci main b8cecb34
+src/runtime/sa_std/string.zig sa_string_index_of): every
+call builds var skip:[256]usize = @splat(ndl.len) on the
+stack, 2KB written per call, 625k calls = 1.25GB stack
+writes; _fold and last_index_of same shape, Windows w07
+and JS shim mirrors same.
+Implementation (sci runtime layer; main.go/emitter
+untouched): threadlocal single-entry skip-table cache for
+index_of/_fold/last_index_of. Needle bytes copied into
+the cache and compared per call, so a reused pointer with
+different content cannot false-hit; table stored [256]u8;
+needles over 64 bytes keep the local [256]usize path.
+Search loops factored into horspoolIndex /
+horspoolIndexFold / horspoolLastIndex (anytype skip).
+Windows w07 mirror identical; JS shim caches on function
+properties (_skip/_ndl, content compare). No locks
+(threadlocal, runtime precedent exists).
+Correctness: p_cache probe (alternating needles = cache
+thrash, >64B needle local path, periodic adversarial,
+fold shape, empty needle) byte-equal vs go run oracle;
+JS shim three functions extracted and run under node,
+alternating needles, index/last/fold all correct
+(strings.LastIndex/Contains/Repeat are not emitter-wired,
+recorded residual; runtime last_index_of covered via JS
+shim + identical code shape). High output byte-equal old
+vs new (cmp, 625000 lines). Verify 43/44 (S1 empty-argv
+SPEC-FAIL only).
+Same-window old/new interleaved (load 11.6->2.8, absolutes
+inflated; ratios are the signal): pair 1502.5->1103.9
+(0.735x), hit0 1204.0->818.1 (0.680x), foldpair
+1496.1->1302.0 (0.870x), sagrep-c 1554.4->1251.7
+(0.805x), sagrep-high 2399.5->2186.8 (0.911x), sagrep-i
+6047.4->5797.0 (0.959x), rg-high 607.0.
+Eight-grid old/new same-window (repeats 15, load
+11.0->5.0): low 709.168->693.653/3.89x rg, high
+2719.948->2619.625/2.91x, high/-c 1388.988->1214.505/
+3.11x, high/-i 5992.516->5705.285/5.17x, sci src/-r
+295.321->224.047/2.45x, 5000 small/-r 481.920->421.806/
+4.02x, sci src/-l 119.045->183.289/2.10x, sci src/--files
+12.185->71.901/0.92x. Last two cells hit load spikes;
+interleaved recheck (load 5.9->10.8): --files old median
+81.54/min 8.82, new 12.19/8.75; -l old 199.39/112.57, new
+186.82/92.39; -r old 386.58/296.09, new 393.91/211.34 --
+no regression, spike noise. No grep/bgrep tie; no reward
+claim.
+Residuals: scan pair still pays emitter helper + runtime
+call overhead per hit and newline Index ~0.17us/call;
+concat copies once into Vec (writev extern would remove,
+sci change, not done); Fprint string operand not fused;
+--files walk itself; stdin string(data) copy; S1; -i
+ASCII; needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/Contains/
+Repeat not emitter-wired.
