@@ -1627,3 +1627,78 @@ operands refused; stdin string(data) copy; S1; -i
 ASCII; needle-newline; i32 index cap 2GiB;
 periodic-adversarial O(n*m); strings.LastIndex/Repeat
 not emitter-wired; fs-policy legacy-deny (ruili line).
+
+## Segment 53636: ReadDir entry transfer (2026-12-14)
+
+Determination DM 53661. The walk residual from 53545/53576
+(ReadDir entry transfer ~3.9us/entry incl. raw walk) splits,
+flat 5000-entry dir, interleaved medians 31 rounds discard
+first, load 3.52->4.14, /dev/null: true 1.513, det10-empty
+2.442, sla-raw-flat 5.760, sla-get-flat 6.455, sla-full-flat
+8.661, det10-flat 9.867, sagrep-files-flat 16.451,
+rg-files-flat 12.940, rg-j1-flat 8.642; det10-readdir-src
+4.646, det10-full-src 5.032, sagrep-files-src 4.983,
+rg-files-src 12.034, rg-j1-src 9.537, rg-high 106.7.
+Layers per entry: raw (getdents + native sort + snapshot,
+one smp dupe per name) ~800ns; get layer
+(dir_entries_get dupe+register, name_ptr/name_len/kind
+registry-mutex accessors, entry_free) ~139ns; string layer
+(sa_string_from_bytes alloc+copy+register +
+sa_fmt_buffer_data) ~441ns; Vec push + Name()/IsDir + loop
+~241ns. Transfer above raw ~821ns/entry; the old emitter
+spent 7 externs, 2 name copies, 2 allocs, 2 registry
+insert/removes and ~7 mutex acquisitions per entry.
+Implementation: snapshot names accumulate in one blob
+(readDirEntriesLinux linux+non-linux branches, windows
+readDirSnapshots mirror; snapshot.name slices into the blob,
+deinit/close frees it once, per-name dupe gone); new extern
+sa_fs_dir_entries_entry(handle, index, &name_ptr, &name_len,
+&kind) reads name ptr/len/kind straight from the snapshot in
+one registry lock, no dupe, no child registration (fs.sai +
+sa_std.h declarations, windows w05 mirror); emitter
+emitReadDir uses the fused extern and the name Str borrows
+the snapshot blob, dropping sa_string_from_bytes,
+sa_fmt_buffer_data and entry_free. The entries handle is
+deliberately not freed so borrowed names outlive the loop;
+the old lowering leaked one registered buffer per name, so
+one handle+blob per ReadDir call is strictly less. Two
+gosla oracle cases updated to the fused shape
+(readdir_names_bulk, dir_entry_type).
+Correctness: p_new probe (sort-boundary names, subdirs,
+hidden dir, symlink file/dir/broken, fifo) stdout+stderr
+byte-equal vs go run oracle; --files sci/src output cmp
+byte-equal old/new (507 lines); flat5000 --files cmp
+byte-equal (5000 lines); high+mid output cmp byte-equal
+(625000 lines each); verify 43/44 (25/26 + 13/13 + 5/5, S1
+empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved (load 5.32->4.76, rg-high
+92.7, rg-mid 103.0; --files/flat 31 rounds, others 15):
+files 4.63->4.36 (0.942x), rg-files-j1 9.16; files-flat
+14.69->11.98 (0.816x), rg-j1-flat 8.58; det10-flat
+9.13->6.70 (0.734x); high 1.014x median (min parity),
+mid 0.996x, -c 0.944x, -i 1.033x, -n 1.015x, hot path
+untouched, load noise.
+Eight-grid old/new repeats 15 (load 3.88->4.83): low
+141.573->146.591/4.17x rg, high 371.607->387.897/3.05x,
+high/-c 164.592->169.694/2.67x, high/-i
+1104.245->1128.490/5.51x, sci src/-r 53.996->52.553/
+3.78x, 5000 small/-r 73.269->73.155/3.37x, sci src/-l
+30.718->33.002/3.18x, sci src/--files 4.390->4.434/
+0.66x. Suspicious cells rechecked interleaved 31 rounds
+(load 5.45->6.03): -l 28.325->28.995 (1.024x), --files
+4.694->4.770 (1.016x median, min 3.757->3.671), high
+314.219->312.117 (0.993x); no cell regressing beyond 5%
+after recheck, load noise. No grep/bgrep tie, no reward
+claim.
+Residuals: raw walk ~800ns/entry (getdents + sort + blob
+append; sort compare and per-dir open remain); Vec push +
+boxed DirEntry struct ~241ns/entry; exec+runtime floor
+~1.74ms empty-main; broken-symlink root rc divergence
+(FileInfo.Mode() unwired); parts append ~87ns/append;
+writev to file sink slower than concat copy (fd-type
+query); single-piece write_all ~0.94us/call; fmt.Println
+multi-arg refused; Fprint float operands refused; stdin
+string(data) copy; S1; -i ASCII; needle-newline; i32
+index cap 2GiB; periodic-adversarial O(n*m);
+strings.LastIndex/Repeat not emitter-wired; fs-policy
+legacy-deny (ruili line).
