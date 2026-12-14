@@ -1235,6 +1235,105 @@ func (e *emitter) writeLitPiece(handle, lit string) {
 	e.writeStrPiece(handle, fmt.Sprintf("Str { ptr: STR_PTR(%q) as u64, len: STR_LEN(%q) }", lit, lit))
 }
 
+// printPiece is one Str-valued piece of an Fprint/Fprintf call.
+// Literal pieces carry their bytes so adjacent literals merge into
+// one iovec.
+type printPiece struct {
+	text  string
+	lit   string
+	isLit bool
+}
+
+func litPieceText(lit string) string {
+	return fmt.Sprintf("Str { ptr: STR_PTR(%q) as u64, len: STR_LEN(%q) }", lit, lit)
+}
+
+func appendLitPiece(pieces []printPiece, lit string) []printPiece {
+	if lit == "" {
+		return pieces
+	}
+	if n := len(pieces); n > 0 && pieces[n-1].isLit {
+		pieces[n-1].lit += lit
+		pieces[n-1].text = litPieceText(pieces[n-1].lit)
+		return pieces
+	}
+	return append(pieces, printPiece{text: litPieceText(lit), lit: lit, isLit: true})
+}
+
+// argPieces collects one Fprint/Fprintf operand as Str pieces:
+// string as-is with + chains flattened (no concat copy), int via
+// __gosla_i64_str. ok=false for a bool operand, whose branch shape
+// keeps the per-piece write path. Anything else refuses.
+func (e *emitter) argPieces(a ast.Expr) ([]printPiece, bool, error) {
+	at := e.info.TypeOf(a)
+	if at == nil {
+		return nil, false, e.refuse(a.Pos(), "fmt.Fprint operand of unknown type")
+	}
+	if e.isString(at) {
+		if ops, ok := e.flattenConcatChain(a, 64); ok {
+			pieces := make([]printPiece, 0, len(ops))
+			for _, op := range ops {
+				v, err := e.strExpr(op)
+				if err != nil {
+					return nil, false, err
+				}
+				pieces = append(pieces, printPiece{text: v})
+			}
+			return pieces, true, nil
+		}
+		v, err := e.strExpr(a)
+		if err != nil {
+			return nil, false, err
+		}
+		return []printPiece{{text: v}}, true, nil
+	}
+	if b, ok := at.Underlying().(*types.Basic); ok {
+		switch {
+		case b.Info()&types.IsInteger != 0:
+			v, err := e.expr(a)
+			if err != nil {
+				return nil, false, err
+			}
+			e.needI64Str = true
+			return []printPiece{{text: fmt.Sprintf("__gosla_i64_str(%s as i64)", v)}}, true, nil
+		case b.Kind() == types.Bool:
+			return nil, false, nil
+		}
+	}
+	return nil, false, e.refuse(a.Pos(), "fmt.Fprint operand of type %s not yet supported (string, int and bool only)", at)
+}
+
+// writePieces emits collected Fprint/Fprintf pieces: one piece is a
+// plain sa_io_write_all; 2..64 pieces fuse into one
+// __gosla_write_concatN gather-write (53484: per-piece write_all
+// measured ~0.94us/piece at 625k calls); longer lists chunk by 64.
+// Operands evaluate left to right as call arguments, then write
+// once, matching the WriteString concat fusion.
+func (e *emitter) writePieces(handle string, pieces []printPiece) {
+	for len(pieces) > 0 {
+		n := len(pieces)
+		if n > 64 {
+			n = 64
+		}
+		chunk := pieces[:n]
+		pieces = pieces[n:]
+		if n == 1 {
+			e.writeStrPiece(handle, chunk[0].text)
+			continue
+		}
+		if e.needWriteConcat == nil {
+			e.needWriteConcat = map[int]bool{}
+		}
+		e.needWriteConcat[n] = true
+		parts := make([]string, n)
+		for i, p := range chunk {
+			parts[i] = p.text
+		}
+		rc := e.tmp()
+		e.line("let %s: i32 = __gosla_write_concat%d(%s, %s);", rc, n, handle, strings.Join(parts, ", "))
+	}
+}
+
 // writeArgPiece emits one Fprint/Fprintf operand: string as-is, int
 // via __gosla_i64_str, bool as true/false. Anything else refuses.
 func (e *emitter) writeArgPiece(handle string, a ast.Expr) error {
@@ -1297,6 +1396,45 @@ func (e *emitter) emitFprint(c *ast.CallExpr, println bool) error {
 	e.useStr = true
 	handle := e.tmp()
 	e.line("let %s: u64 = %s();", handle, accessor)
+	// Fused path (53484): collect pieces and gather-write once.
+	// A bool operand keeps the per-piece branch path below.
+	var pieces []printPiece
+	fused := true
+	for _, a := range c.Args[1:] {
+		if at := e.info.TypeOf(a); at != nil {
+			if b, ok := at.Underlying().(*types.Basic); ok && b.Kind() == types.Bool {
+				fused = false
+			}
+		}
+	}
+	for i, a := range c.Args[1:] {
+		if !fused {
+			break
+		}
+		if i > 0 {
+			prevStr := e.isString(e.info.TypeOf(c.Args[i]))
+			curStr := e.isString(e.info.TypeOf(a))
+			if println || (!prevStr && !curStr) {
+				pieces = appendLitPiece(pieces, " ")
+			}
+		}
+		ps, ok, err := e.argPieces(a)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fused = false
+			break
+		}
+		pieces = append(pieces, ps...)
+	}
+	if fused {
+		if println {
+			pieces = appendLitPiece(pieces, "\n")
+		}
+		e.writePieces(handle, pieces)
+		return nil
+	}
 	for i, a := range c.Args[1:] {
 		if i > 0 {
 			prevStr := e.isString(e.info.TypeOf(c.Args[i]))
@@ -1359,8 +1497,48 @@ func (e *emitter) emitFprintf(c *ast.CallExpr) error {
 	e.useStr = true
 	handle := e.tmp()
 	e.line("let %s: u64 = %s();", handle, accessor)
+	// Fused path (53484) as in emitFprint; a bool verb operand
+	// keeps the per-piece branch path below.
+	var pieces []printPiece
+	fused := true
+	for _, a := range c.Args[2:] {
+		if at := e.info.TypeOf(a); at != nil {
+			if b, ok := at.Underlying().(*types.Basic); ok && b.Kind() == types.Bool {
+				fused = false
+			}
+		}
+	}
 	argIdx := 2
 	start := 0
+	for i := 0; i < len(format) && fused; i++ {
+		if format[i] != '%' {
+			continue
+		}
+		pieces = appendLitPiece(pieces, format[start:i])
+		i++
+		if format[i] == '%' {
+			pieces = appendLitPiece(pieces, "%")
+		} else {
+			ps, ok, err := e.argPieces(c.Args[argIdx])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				fused = false
+				break
+			}
+			pieces = append(pieces, ps...)
+			argIdx++
+		}
+		start = i + 1
+	}
+	if fused {
+		pieces = appendLitPiece(pieces, format[start:])
+		e.writePieces(handle, pieces)
+		return nil
+	}
+	argIdx = 2
+	start = 0
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
 			continue
@@ -1397,7 +1575,7 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 			handle := e.tmp()
 			e.line("let %s: u64 = %s();", handle, accessor)
 			// 52726 high print concat: WriteString(a+b+...+z) with
-			// 3+ operands fuses into __gosla_write_concatN, which
+			// 2+ operands fuses into __gosla_write_concatN, which
 			// extends one Vec<u8> and writes it directly, skipping
 			// the str_from_bytes_v copy + registry round-trip the
 			// __gosla_str_concatN result paid before WriteString.
@@ -1615,7 +1793,7 @@ func (e *emitter) emitHelpers() {
 			e.sb.WriteString(strConcatHelper(n))
 		}
 	}
-	for n := 3; n <= 64; n++ {
+	for n := 2; n <= 64; n++ {
 		if e.needWriteConcat[n] {
 			e.useStr = true
 			e.useVec = true
@@ -1628,7 +1806,8 @@ func (e *emitter) emitHelpers() {
 
 // flattenConcatChain splits a left-nested string + chain into its
 // operands, keeping at most cap operands (the leftmost remainder
-// stays one nested operand). ok=false below 3 operands.
+// stays one nested operand). ok=false below 2 operands (53484:
+// 2-chains fuse too, the concat copy measured ~0.5us at 625k).
 func (e *emitter) flattenConcatChain(x ast.Expr, cap int) ([]ast.Expr, bool) {
 	be, ok := x.(*ast.BinaryExpr)
 	if !ok || be.Op != token.ADD || !e.isString(e.info.TypeOf(be)) {
@@ -1645,7 +1824,7 @@ func (e *emitter) flattenConcatChain(x ast.Expr, cap int) ([]ast.Expr, bool) {
 		cur = inner.X
 	}
 	ops = append([]ast.Expr{cur}, ops...)
-	if len(ops) < 3 {
+	if len(ops) < 2 {
 		return nil, false
 	}
 	return ops, true

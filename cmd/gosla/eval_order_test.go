@@ -1535,10 +1535,37 @@ func TestScanOptOracle(t *testing.T) {
 			},
 		},
 		{
-			name:   "write_concat2_stays_piece",
+			// 53484: 2-chains fuse into writev too.
+			name:   "write_concat2_fused",
 			source: "package main\nimport \"os\"\nfunc main() { a := \"pre\"; os.Stdout.WriteString(a + \"fix\\n\") }\n",
 			wantInSLA: []string{
-				"str_concat(",
+				"__gosla_write_concat2(",
+				"fn __gosla_write_concat2",
+			},
+		},
+		{
+			// 53484: Fprintln pieces gather-write once.
+			name:   "fprintln_fused",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { a := \"pre\"; fmt.Fprintln(os.Stdout, a, 42) }\n",
+			wantInSLA: []string{
+				"__gosla_write_concat4(",
+			},
+		},
+		{
+			// 53484: Fprintf pieces gather-write once, chain
+			// operand flattened.
+			name:   "fprintf_fused",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { a := \"pre\"; fmt.Fprintf(os.Stderr, \"%s: %d\\n\", a+\"x\", 7) }\n",
+			wantInSLA: []string{
+				"__gosla_write_concat5(",
+			},
+		},
+		{
+			// 53484: bool operand keeps per-piece branch path.
+			name:   "fprintln_bool_piece",
+			source: "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintln(os.Stdout, \"b\", true) }\n",
+			wantInSLA: []string{
+				"sa_io_write_all(",
 			},
 		},
 		{
