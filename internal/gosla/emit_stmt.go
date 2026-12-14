@@ -503,10 +503,12 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 		}
 		return nil
 	}
-	// x = x[:0] -> Vec clear via pop loop (Muse 53159): parts
-	// reset every 64 hits was parts = []string{} (fresh Vec +
-	// growth reallocs 1..64 per flush); SLA Vec has no
-	// clear/truncate/set_len surface yet, pop retains capacity.
+	// x = x[:0] -> Vec clear (Muse 53354): VEC_CLEAR macro ->
+	// sa_vec_clear, bare len=0 store retaining capacity.
+	// Replaces the 53159 pop loop (measured +14% vs fresh Vec:
+	// Option construct/drop per element). Element semantics
+	// match fresh reset: sa_vec_free also drops no elements
+	// (buffer+header only), so Str handles are unaffected.
 	if st.Tok == token.ASSIGN {
 		if id, ok := lhs.(*ast.Ident); ok {
 			if se, ok := ast.Unparen(rhs).(*ast.SliceExpr); ok && !se.Slice3 && se.Low == nil && se.High != nil {
@@ -514,12 +516,7 @@ func (e *emitter) assign(st *ast.AssignStmt) error {
 					if lit, ok := se.High.(*ast.BasicLit); ok && lit.Value == "0" {
 						if _, isSlice := e.info.TypeOf(lhs).Underlying().(*types.Slice); isSlice {
 							e.useVec = true
-							e.useOption = true
-							e.line("while len(%s) > 0 {", id.Name)
-							e.ind++
-							e.line("%s.pop();", id.Name)
-							e.ind--
-							e.line("}")
+							e.line("VEC_CLEAR(%s);", id.Name)
 							return nil
 						}
 					}
