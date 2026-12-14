@@ -1688,8 +1688,7 @@ func (e *emitter) emitHelpers() {
 	}
 	if e.needStrToLower {
 		e.useStr = true
-		e.useVec = true
-		e.useVecPacked = true
+		e.useStringSai = true
 		e.sb.WriteString(helperStrToLower)
 	}
 	if e.needBytesContains {
@@ -2001,23 +2000,19 @@ fn __gosla_str_from_bytes(data: Vec<u8>) -> Str {
 }
 `
 
-// Scan-opt 49743: bulk-copy then lower in place over Vec indexing
-// (the str_byte_at push loop ran ~16MB/s, 6.20s/100MB; this shape
-// measures ~0.55s/100MB). ASCII-only lowering, as before.
+// Scan-opt 49743 bulk-copy + SLA per-byte lower loop measured
+// ~0.55s/100MB; -i ASCII fast path 53716: that loop was ~713ms
+// of sagrep -i's 716ms delta over plain high (whole-copy
+// ToLower, lowerView fusion defeated by the hay parameter).
+// Route through the runtime sa_string_to_lower_ascii extern
+// (scalar native loop, windows w07 + JS shim mirrors already
+// landed); ASCII-only lowering, as before, non-ASCII bytes
+// pass through exact. The extern returns a registered buffer
+// handle; sa_fmt_buffer_data resolves its data pointer.
 const helperStrToLower = `
 fn __gosla_str_to_lower(s: Str) -> Str {
-    let out: Vec<u8> = Vec::new();
-    out = sa_vec_u8_extend_packed(out, STR_PTR(s) as ptr, str_len(s));
-    let n = len(out);
-    let i = 0;
-    while i < n {
-        let b = out[i];
-        if b >= 65 && b <= 90 {
-            out[i] = b + 32;
-        };
-        i = i + 1;
-    }
-    return str_from_bytes_v(out);
+    let h: u64 = sa_string_to_lower_ascii(STR_PTR(s), str_len(s));
+    return Str { ptr: sa_fmt_buffer_data(h) as u64, len: str_len(s) };
 }
 `
 

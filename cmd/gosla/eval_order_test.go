@@ -1471,11 +1471,13 @@ func TestScanOptOracle(t *testing.T) {
 			},
 		},
 		{
+			// 53716: ToLower routes through the runtime ASCII
+			// extern, not the SLA per-byte bulk-copy loop.
 			name:   "tolower_bulk",
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { fmt.Println(strings.ToLower(\"AbC XYz 09 !@\")); fmt.Println(strings.ToLower(\"\")); fmt.Println(strings.ToLower(\"already lower\")) }\n",
 			wantInSLA: []string{
 				"fn __gosla_str_to_lower",
-				"sa_vec_u8_extend_packed(out, STR_PTR(s) as ptr, str_len(s))",
+				"sa_string_to_lower_ascii(STR_PTR(s), str_len(s))",
 			},
 		},
 		{
