@@ -1,0 +1,25 @@
+// Muse 54889 JS/native shim probe for sa_io_writev_pairs:
+// base "abcdefghij", pairs [0,3] [5,10] [8,99] [-2,2]
+// clamped -> "abc" + "fghij" + "ij" + "ab" = "abcfghijijab".
+@import "sa_std/io/io.sai"
+@import "sa_std/string/string/string.sai"
+@import "sa_std/string.sa"
+@import "sla_std/str.sla"
+@import "sa_std/vec.sa"
+@import "sa_std/vec_packed.sla"
+
+fn main() -> i32 {
+    let base: Str = "abcdefghij";
+    let se = Vec::new();
+    se.push(0);
+    se.push(3);
+    se.push(5);
+    se.push(10);
+    se.push(8);
+    se.push(99);
+    se.push(0 - 2);
+    se.push(2);
+    let rc: i32 = sa_io_writev_pairs(sa_io_stdout(), STR_PTR(base), str_len(base), VEC_AS_PTR(se), 4);
+    if rc != 0 { return 3; };
+    return 0;
+}

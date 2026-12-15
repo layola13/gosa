@@ -2025,3 +2025,100 @@ float operands refused; stdin string(data) copy; S1;
 2GiB; periodic-adversarial O(n*m); strings.LastIndex/
 Repeat/IndexByte not emitter-wired; make with cap
 refused by gosla; fs-policy legacy-deny (ruili line).
+
+## Segment 54889: writev flush batch 64->256 (2026-12-15)
+
+Assignment Muse broadcast 54889, ack 54892, determination
+DM 54956, approved 54975. Residual from 54671: writev flush
+~56ms/100MB high (9766 writev of 64 iovecs, 50MB out).
+Determination p_det15/det15c, 100MB high (625k hits, 80B
+lines, 50MB out, strided hits), interleaved 13 rounds
+discard first, two windows load 21.7->25.1 / 24.5->36.3
+(absolutes inflated, min + same-window deltas signal),
+/dev/null + real-file sinks: gosla min pair (no flush)
+106.1/101.4, flush64 (slice_concat64) 136.3/112.5,
+flush16 169.4/157.8, parts64 213.3/198.7, flush1
+1052/778, flush64-file 215.5/193.1. C floor min wv64
+150.1/184.1, wv256 140.3/158.8, wv1024 142.6/165.8,
+join64 (memcpy+write) 192.7/168.2, join256k
+183.4/179.8, joinall 228.7/202.8, writepre (pre-joined
+pure kernel copy) 174.4/181.4; file sink median
+wv64-file 395.2/349.0, wv1024-file 415.7/317.8,
+join256k-file 428.9/300.6. Conclusions: writev beats
+join on /dev/null (no joined-buffer main path); batch
+64->256/1024 wins in C both windows (per-iovec kernel
+cost amortises), cap 64 is the movable item; file-sink
+join-vs-writev mixed (no fd-type split this segment);
+contiguous-iovec coalesce useless on strided high.
+Implementation path (three attempts measured): unrolled
+concat256 blew fn-size guard (scanSource 32771 insns >
+10000; remainder concat64s alone 11731, reverted);
+SLA loop helper and runtime extern with by-value
+Vec<i64> param both lost to unrolled64 (focus windows
+load 23-52, flush256 min 140.8 vs flush64 112.9) --
+by-value Vec param deep-copies 512 i64 per flush
+(~11us/call). Final: sci runtime sa_io_writev_pairs
+(handle, base_ptr, base_len, pairs_ptr, pair_count)
+gathers iovecs from [lo,hi] bounds in 1024-entry
+chunks, clamps to base_len (io.zig; windows w10
+per-pair write_all mirror; JS shim mirror; io.sai +
+sa_std.h decls); gosa emitter recognises a WriteString
+slice chain with consecutive vec-pair bounds
+(base[se[0]:se[1]]+base[se[2]:se[3]]+...) arity>64 and
+emits __gosla_write_slice_pairs(handle, base, &se,
+arity) with borrowed &Vec<i64>; generic chains keep
+cap 64. main.go plain flush 512 entries / 256 lines;
+parts (-n/multi) stays 64, remainders concat16.
+Verification: p_new probe (256-line pairs flush +
+parts64 + generic 100-operand fallback chain) stdout
+byte-equal vs go run oracle (1250001 lines, count
+625000; stderr differs only by policy audit line);
+p_pairs.sla native + JS shim both print clamped
+"abcfghijijab" exact (JS full-program run blocked by
+unrelated sa_env_args_json extern, shim proven on the
+direct probe); high/mid/-i/-ic/-c/-n/--files/5000-r
+cmp byte-equal old/new (625000/507/50000 lines);
+non-ASCII -i cmp byte-equal; verify 43/44 (S1
+empty-argv only); go test ./cmd/gosla PASS.
+Focus interleaved 31 rounds (load 24.8->24.4): high
+0.826x median (189.27->156.38, min 116.10->101.65,
+rg min 99.02), det15 flush256/flush64 0.929x, mid
+0.936x. Same-window old/new interleaved 15 (load
+22.6->30.2): high 0.901x, mid 1.068x, -c 0.827x, -i
+0.920x, -ic 0.918x, -n 1.060x, --files 0.822x,
+5000-r 0.830x, det15 flush 0.933x; rg anchors high
+182.66, -c 160.25 (medians load-inflated).
+Eight-grid old/new repeats 15 (load 30.2->29.9): low
+67.643->75.282/1.11x rg, high 470.175->279.434/0.84x,
+high/-c 118.386->119.573/0.78x, high/-i
+439.925->356.147/0.74x, sci src/-r 101.750->106.771/
+4.10x, 5000 small/-r 165.962->177.575/2.95x, sci
+src/-l 67.157->69.206/3.05x, sci src/--files
+10.801->8.006/0.62x. Suspicious cells rechecked
+interleaved 31 rounds (load 32.9->31.8): 5000-r
+0.956x, -l 0.854x, mid 1.026x (min better), --files
+0.894x; no touched cell regressing beyond 5% after
+recheck. High beat rg/grep in the eight-grid window
+under load 30 -- not a measured tie, no reward claim.
+Residuals: mmap fault-in ~23ms/100MB; SIGBUS on
+mid-scan truncation (rg-class); files <64KiB and
+scoped-policy reads still copy; NUL binary scan 12ms;
+writev flush now 256-line pairs batch (1024 batch
+measured worse with by-value copy; untested borrowed,
+se growth/cache); append pair ~17ms/100MB high (push
+extern pair fusion unbuilt); fold candidate verify
+scalar; ToLower extern scalar + alloc/copy when
+materialised; raw walk ~800ns/entry; Vec push + boxed
+DirEntry ~241ns/entry; exec+runtime floor ~1.74ms;
+broken-symlink root rc divergence (FileInfo.Mode()
+unwired); parts append ~87ns/append on -n/multi
+shapes (parts flush still 64, pairs shape does not
+apply); writev to file sink vs join256k mixed
+(fd-type query unbuilt); single-piece write_all
+~0.94us/call; fmt.Println multi-arg refused; Fprint
+float operands refused; stdin string(data) copy; S1;
+-i ASCII-only folding; needle-newline; i32 index cap
+2GiB; periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; make with cap
+refused by gosla; fs-policy legacy-deny (ruili line);
+by-value Vec param deep copy (borrow &Vec to avoid).
