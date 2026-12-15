@@ -112,7 +112,265 @@ func itoa(n int) string {
 	return string(b)
 }
 
+// 55488 mixed writev: -n/multi lines store pieces as separate
+// parts slots (prefix-view / itoa / colon-view / line slice
+// incl newline) and flush as one gather-write chain, instead
+// of a per-line concat alloc+copy (det18 probe: multi 0.44x,
+// -n 0.69x, -n-multi 0.75x vs concat). Piece count per line is
+// fixed per shape (2/3/4); an unterminated final line keeps
+// the count via slice+"\n" concat (once per source). Plain
+// var/literal slot stores fail the type check (primitive vs
+// Str handle), so prefix/colon go through slice views. Each
+// shape gets its own loop: piece stores inside scanSource
+// regressed in situ (big-fn register pressure).
+
+func scanMulti(text string, needle string, prefix string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	parts := []string{}
+	pn := 0
+	pfull := 0
+	pos := 0
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		tail := text[start:end]
+		if end < len(text) {
+			tail = text[start : end+1]
+		} else {
+			tail = text[start:end] + "\n"
+		}
+			if pfull == 1 {
+				parts[pn] = prefix[0:len(prefix)]
+			} else {
+				parts = append(parts, prefix[0:len(prefix)])
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = tail
+			} else {
+				parts = append(parts, tail)
+			}
+			pn = pn + 1
+		if pn == 64 {
+			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47] + parts[48] + parts[49] + parts[50] + parts[51] + parts[52] + parts[53] + parts[54] + parts[55] + parts[56] + parts[57] + parts[58] + parts[59] + parts[60] + parts[61] + parts[62] + parts[63])
+			pn = 0
+			pfull = 1
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	mi := 0
+	for mi+4 <= pn {
+		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3])
+		mi = mi + 4
+	}
+	for mi < pn {
+		os.Stdout.WriteString(parts[mi])
+		mi = mi + 1
+	}
+	return count
+}
+
+func scanN(text string, needle string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	parts := []string{}
+	pn := 0
+	pfull := 0
+	colon := ":"
+	ln := 1
+	lnPos := 0
+	pos := 0
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		for lnPos < start {
+			r2 := strings.Index(text[lnPos:], "\n")
+			if r2 < 0 {
+				lnPos = start
+			} else if lnPos+r2 < start {
+				ln = ln + 1
+				lnPos = lnPos + r2 + 1
+			} else {
+				lnPos = start
+			}
+		}
+		tail := text[start:end]
+		if end < len(text) {
+			tail = text[start : end+1]
+		} else {
+			tail = text[start:end] + "\n"
+		}
+			if pfull == 1 {
+				parts[pn] = itoa(ln)
+			} else {
+				parts = append(parts, itoa(ln))
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = colon[0:1]
+			} else {
+				parts = append(parts, colon[0:1])
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = tail
+			} else {
+				parts = append(parts, tail)
+			}
+			pn = pn + 1
+		if pn == 48 {
+			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47])
+			pn = 0
+			pfull = 1
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	mi := 0
+	for mi+4 <= pn {
+		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3])
+		mi = mi + 4
+	}
+	for mi < pn {
+		os.Stdout.WriteString(parts[mi])
+		mi = mi + 1
+	}
+	return count
+}
+
+func scanNMulti(text string, needle string, prefix string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	parts := []string{}
+	pn := 0
+	pfull := 0
+	colon := ":"
+	ln := 1
+	lnPos := 0
+	pos := 0
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		for lnPos < start {
+			r2 := strings.Index(text[lnPos:], "\n")
+			if r2 < 0 {
+				lnPos = start
+			} else if lnPos+r2 < start {
+				ln = ln + 1
+				lnPos = lnPos + r2 + 1
+			} else {
+				lnPos = start
+			}
+		}
+		tail := text[start:end]
+		if end < len(text) {
+			tail = text[start : end+1]
+		} else {
+			tail = text[start:end] + "\n"
+		}
+			if pfull == 1 {
+				parts[pn] = prefix[0:len(prefix)]
+			} else {
+				parts = append(parts, prefix[0:len(prefix)])
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = itoa(ln)
+			} else {
+				parts = append(parts, itoa(ln))
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = colon[0:1]
+			} else {
+				parts = append(parts, colon[0:1])
+			}
+			pn = pn + 1
+			if pfull == 1 {
+				parts[pn] = tail
+			} else {
+				parts = append(parts, tail)
+			}
+			pn = pn + 1
+		if pn == 64 {
+			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47] + parts[48] + parts[49] + parts[50] + parts[51] + parts[52] + parts[53] + parts[54] + parts[55] + parts[56] + parts[57] + parts[58] + parts[59] + parts[60] + parts[61] + parts[62] + parts[63])
+			pn = 0
+			pfull = 1
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	mi := 0
+	for mi+4 <= pn {
+		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3])
+		mi = mi + 4
+	}
+	for mi < pn {
+		os.Stdout.WriteString(parts[mi])
+		mi = mi + 1
+	}
+	return count
+}
+
 func scanSource(text string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool, flagI bool) int {
+	if !flagC && !flagL && !binary {
+		if flagN && multi {
+			return scanNMulti(text, needle, nameLines+":", flagI)
+		}
+		if flagN {
+			return scanN(text, needle, flagI)
+		}
+		if multi {
+			return scanMulti(text, needle, nameLines+":", flagI)
+		}
+	}
 	search := text
 	if flagI {
 		search = strings.ToLower(text)

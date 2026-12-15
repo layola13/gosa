@@ -2356,3 +2356,115 @@ refused by gosla; variadic append refused by gosla;
 strconv.Itoa not emitter-wired; fs-policy
 legacy-deny (ruili line); by-value Vec param deep
 copy (borrow &Vec to avoid).
+
+## Segment 55488: mixed writev piece shapes (2026-12-16)
+
+Assignment Muse DM 55488 (itoa accepted), ack 55493,
+determination DM 55541, approved 55545 (route 1 main.go
+piece shapes). Determination p_det18/det18c, 100MB high
+(625k hits), interleaved 13 discard-first, /dev/null.
+Absolutes ~4x inflated by box CPU contention in both
+windows despite load 1.5-3.9; ratios are the signal.
+Gosla median ms window1/window2: scan 313/302, parts3
+(current multi concat3) 3199/3021, mix3m (prefix/slice/
+nl pieces, 16 lines chain48) 1992/1697, mix2m
+(prefix-view + text[start:end+1], 32 lines chain64)
+1417/1318 (0.44x parts3), pairm (collect start/end
+only) 395/315; ncur (current -n concat4) 5921/5784,
+mix4n (itoa/colon/slice/nl chain64) 4797/4499, mix3nv
+(itoa/colon-view/slice+nl chain48) 4120/3998 (0.69x
+ncur), trip (collect start/end/ln) 486/427; nmcur
+(current -n-multi concat5) 6212/5992, mix4nmv
+(prefix-view/itoa/colon-view/slice+nl chain64)
+4701/4514 (0.75x nmcur). Batch 32/64 lines (chain96/
+128) slower; chain192+ blows fn-size guard. C floor:
+cmixm 303/297, cjoinm 293/282, cmixn 398/389, cjoinn
+302/297 - in C join beats writev (kernel iovec cost);
+gosla gather wins only because concat alloc is
+expensive. Piece machinery still far from collection
+floor (mix2m 1318 vs pairm 315; mix3nv 3998 vs trip
+427): slot Str stores, slice-view construction,
+per-piece iovec building in __gosla_write_concatN,
+itoa alloc. Slot-store type constraint probe-verified:
+parts[pn] = prefix or "\n" fails type check (primitive
+vs user_defined Str handle); slice views
+prefix[0:len(prefix)], colon[0:1], itoa(ln),
+text[a:b] pass; prefix+"" passes but allocates.
+Routes: (1) main.go piece shapes, zero sci/gosa change,
+chosen; (2) sci extern sa_io_writev_mixed (runtime
+formats digits, builds iovecs from borrowed triples)
++ emitter recognition + windows/JS mirrors, ceiling
+near trip + C writev (-n another ~60%), three-repo,
+residual; (3) emitter chain>64 loop helper, chain96/
+128 already slower + fn-size, not done.
+
+Implementation main.go only (sha256 5403ef0d...),
+patch-55488.py on segment-55321 main.go. -n/multi
+shapes move to specialized scanMulti/scanN/scanNMulti
+loops (4701/3890/4946 instructions) dispatched from
+scanSource when !flagC && !flagL && !binary; pieces
+stored as separate retained parts slots (55148 hybrid
+index-store/append), flush chain64 (multi 32 lines,
+-n-multi 16 lines) or chain48 (-n 16 lines) via
+__gosla_write_concatN -> sa_io_writev_all gather.
+Unterminated final line keeps piece count via
+slice+"\n" concat once per source. Plain/-c/-l/binary
+paths unchanged in scanSource. Two dead ends measured
+in situ and discarded: piece stores inside scanSource
+(fn 9032 after remainder chain16->4 shrink; -n 1.081x,
+-n-multi 1.075x, multi 0.929x focus) and specialized
+loops with tail pre-concat overwritten by slice (the
+concat ran every line; -n 1.077x, -n-multi 1.085x,
+multi 0.862x). Final tail assigns slice first, concat
+only in the unterminated else branch.
+
+Verification: p_new18 probe (hit counts 0..200 x
+multi/-n/-n-multi x terminated/unterminated) stdout
+byte-equal vs go run oracle, 4800 lines. Old/new cmp
+byte-equal high/mid/-i/-ic/-c/-n/multi/-n-multi/
+--files/5000-r (625000/1250000/507/50000 lines),
+non-ASCII -i, no-trailing-newline all four shapes.
+Verify 43/44, S1 empty-argv only; go test
+./cmd/gosla PASS. No sci/gosa change, no JS mirror.
+
+Same-window interleaved 16 rounds discard-first,
+median ms, load 10.94->3.91 (absolutes inflated):
+high 402.94->401.06 (0.995x), mid 484.97->486.72
+(1.004x), -c 278.01->221.78 (0.798x), -i
+486.81->500.71 (1.029x), -ic 387.15->312.84
+(0.808x), -n 5198.92->4500.99 (0.866x), --files
+5.16->7.11 (1.377x median, min 4.40->4.44), 5000-r
+803.73->583.67 (0.726x), multi 6688.02->3308.28
+(0.495x), -n-multi 11980.09->10499.32 (0.876x);
+rg-n 593.44, rg-high 415.43, rg-c 307.55. Focus 9
+rounds: -n 0.852x, multi 0.515x, -n-multi 0.870x.
+Eight-grid repeats 15, load before 3.91 after 7.34,
+new/rg: low 200.060/1.06x (old 198.563), high
+701.587/1.01x (old 703.999), high/-c 296.087/0.98x
+(old 294.221), high/-i 808.897/0.75x (old 881.849),
+sci-r 197.185/2.16x (old 206.219), 5000-r
+317.864/3.02x (old 309.999), -l 105.062/1.30x (old
+125.001), --files 6.045/0.08x (old 5.711). Recheck
+32 rounds: high 0.990x, --files 1.068x median with
+min parity 4.04->3.99, -i 1.002x; no touched cell
+regressing >5% after recheck. No grep/bgrep tie, no
+reward claim (high near rg/grep in inflated windows
+is noise, not a measured tie).
+
+Residuals: piece machinery vs collection floor
+(slot stores + slice views + per-piece iovec build;
+extern mixed writev route 2 ceiling -n another ~60%);
+[]byte itoa ~585ms/100MB beyond ln-track+parts3
+(extern itoa ceiling); retained-scratch plugin panic
+registered 55321; mmap fault-in ~23ms; SIGBUS
+truncation; <64KiB/scoped reads copy; NUL scan 12ms;
+writev 1024 borrowed untested; append pair ~1-3ms;
+fold scalar; ToLower scalar+alloc; walk ~800ns/entry;
+Vec push+boxed DirEntry ~241ns/entry; exec floor
+~1.74ms; broken-symlink rc; file-sink fd split
+unbuilt; write_all ~0.94us; Println multi-arg/Fprint
+float refused; stdin string(data) copy; S1; -i
+ASCII-only; needle-newline; i32 2GiB cap; periodic
+O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
+make-cap/variadic append refused; fs-policy
+legacy-deny (ruili); by-value Vec deep copy.
