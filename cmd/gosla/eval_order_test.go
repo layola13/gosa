@@ -289,7 +289,8 @@ func TestIOUnlockOracle(t *testing.T) {
 			wantInSLA: []string{
 				"sa_string_index_rel(",
 				"__gosla_str_to_lower(",
-				"sa_string_index_rel(",
+				// 1-byte literal needle inlines index_byte (54671)
+				"sa_string_index_byte(",
 			},
 		},
 		{
@@ -1712,7 +1713,8 @@ func TestStrIndexNativeOracle(t *testing.T) {
 			source: "package main\nimport (\"fmt\"; \"strings\")\nfunc main() { text := \"AbC\"; hay := strings.ToLower(text); fmt.Println(len(hay)); fmt.Println(strings.Index(hay, \"b\")) }\n",
 			wantInSLA: []string{
 				"let hay = __gosla_str_to_lower(Str",
-				"sa_string_index_rel(",
+				// materialized hay + 1-byte literal: index_byte (54671)
+				"sa_string_index_byte(",
 			},
 		},
 		{

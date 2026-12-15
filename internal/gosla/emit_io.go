@@ -151,6 +151,33 @@ func (e *emitter) indexRelInline(hay, needle ast.Expr, a, b, from, fold string) 
 	return fmt.Sprintf("(sa_string_index_rel(STR_PTR(%s), STR_LEN(%s), STR_PTR(%s), STR_LEN(%s), %s as u64, %s) as i64)", a, a, b, b, from, fold), true
 }
 
+// One-byte literal needle (Muse 54671): newline Index in
+// dense-hit scans paid index_rel -> index_of dispatch
+// (~32ns/hit) for a line-length memchr. A 1-byte string
+// literal needle inlines the runtime sa_string_index_byte
+// direct scalar search (relative result, -1 absent). Fold
+// (lowerView) shapes keep index_rel: the byte would need
+// case folding. Non-literal needles keep index_rel.
+func oneByteLiteral(e ast.Expr) (byte, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return 0, false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	if err != nil || len(s) != 1 {
+		return 0, false
+	}
+	return s[0], true
+}
+
+func (e *emitter) indexByteInline(hay ast.Expr, a, from string, b byte) (string, bool) {
+	if !e.pureExpr(hay) {
+		return "", false
+	}
+	e.useStringSai = true
+	return fmt.Sprintf("(sa_string_index_byte(STR_PTR(%s), STR_LEN(%s), %s as u64, %d as u64) as i64)", a, a, from, b), true
+}
+
 // callIOSelector dispatches the IO-unlock selector calls. It returns
 // handled=false when the selector is not an IO-unlock call (the caller
 // falls through to the existing dispatch). os.Exit is statement-level:
@@ -196,6 +223,16 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 				if err != nil {
 					return "", true, err
 				}
+				if e.lowerViewOf(se.X) == nil {
+					if bv, ok := oneByteLiteral(c.Args[1]); ok {
+						if rel, ok := e.indexByteInline(se.X, a, from, bv); ok {
+							if name == "Contains" {
+								return rel + " >= 0", true, nil
+							}
+							return rel, true, nil
+						}
+					}
+				}
 				if lv := e.lowerViewOf(se.X); lv != nil {
 					if rel, ok := e.indexRelInline(se.X, c.Args[1], a, b, from, lv.flagVar); ok {
 						if name == "Contains" {
@@ -231,6 +268,16 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		b, err := e.strExpr(c.Args[1])
 		if err != nil {
 			return "", true, err
+		}
+		if e.lowerViewOf(c.Args[0]) == nil {
+			if bv, ok := oneByteLiteral(c.Args[1]); ok {
+				if rel, ok := e.indexByteInline(c.Args[0], a, "0", bv); ok {
+					if name == "Contains" {
+						return rel + " >= 0", true, nil
+					}
+					return rel, true, nil
+				}
+			}
 		}
 		if lv := e.lowerViewOf(c.Args[0]); lv != nil {
 			if rel, ok := e.indexRelInline(c.Args[0], c.Args[1], a, b, "0", lv.flagVar); ok {
