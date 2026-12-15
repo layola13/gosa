@@ -1554,9 +1554,29 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 			// extends one Vec<u8> and writes it directly, skipping
 			// the str_from_bytes_v copy + registry round-trip the
 			// __gosla_str_concatN result paid before WriteString.
-			// Arity capped at 64; longer chains keep the leftmost
-			// remainder as one nested concat operand.
-			if ops, ok := e.flattenConcatChain(c.Args[0], 64); ok {
+			// Arity capped at 64 for the unrolled helpers;
+			// longer chains keep the leftmost remainder as one
+			// nested concat operand. Exception (54889 writev
+			// flush batch): a slice chain whose bounds are
+			// consecutive vec pairs (base[se[0]:se[1]] +
+			// base[se[2]:se[3]] + ...) with arity > 64 fuses
+			// into the __gosla_write_slice_pairs loop helper,
+			// so one writev carries up to 1024 lines; the
+			// unrolled concat256 blew the fn-size guard
+			// (scanSource 32771 insns > 10000). C floor
+			// wv256/wv1024 beat wv64 in both det windows.
+			if ops, ok := e.flattenConcatChain(c.Args[0], 1024); ok {
+				if len(ops) > 64 {
+					if base, _, ok := e.sliceChainBounds(ops); ok {
+						if vec, ok := slicePairsVec(ops); ok {
+							e.needWriteSlicePairs = true
+							rc := e.tmp()
+							e.line("let %s: i32 = __gosla_write_slice_pairs(%s, %s, &%s, %d);", rc, handle, base, vec, len(ops))
+							return "", true, nil
+						}
+					}
+					ops, _ = e.flattenConcatChain(c.Args[0], 64)
+				}
 				// 53794 high scan kernel: a chain of slices of one
 				// base string (text[a:b]+text[c:d]+...) fuses into
 				// __gosla_write_slice_concatN, which builds iovecs
@@ -1795,6 +1815,11 @@ func (e *emitter) emitHelpers() {
 			e.sb.WriteString(writeSliceConcatHelper(n))
 		}
 	}
+	if e.needWriteSlicePairs {
+		e.useStr = true
+		e.useIo = true
+		e.sb.WriteString(helperWriteSlicePairs)
+	}
 }
 
 // sliceChainBounds reports whether every operand is a slice of the
@@ -1873,6 +1898,59 @@ func writeSliceConcatHelper(n int) string {
 	return b.String()
 }
 
+// slicePairsVec reports whether every operand is a slice whose
+// bounds are consecutive index pairs of one vec:
+// base[se[0]:se[1]] + base[se[2]:se[3]] + ... (54889). The vec
+// name is returned for the __gosla_write_slice_pairs call; the
+// base itself is validated by sliceChainBounds.
+func slicePairsVec(ops []ast.Expr) (string, bool) {
+	vec := ""
+	for i, op := range ops {
+		se, ok := ast.Unparen(op).(*ast.SliceExpr)
+		if !ok || se.Low == nil || se.High == nil || se.Max != nil {
+			return "", false
+		}
+		for j, bound := range []ast.Expr{se.Low, se.High} {
+			ix, ok := ast.Unparen(bound).(*ast.IndexExpr)
+			if !ok {
+				return "", false
+			}
+			id, ok := ast.Unparen(ix.X).(*ast.Ident)
+			if !ok {
+				return "", false
+			}
+			lit, ok := ast.Unparen(ix.Index).(*ast.BasicLit)
+			if !ok || lit.Kind != token.INT {
+				return "", false
+			}
+			n, err := strconv.Atoi(lit.Value)
+			if err != nil || n != 2*i+j {
+				return "", false
+			}
+			if vec == "" {
+				vec = id.Name
+			} else if id.Name != vec {
+				return "", false
+			}
+		}
+	}
+	return vec, vec != ""
+}
+
+// helperWriteSlicePairs is the loop form of
+// __gosla_write_slice_concatN (54889): one runtime
+// sa_io_writev_pairs call gathers iovecs from the bounds vec
+// in 1024-entry chunks. The SLA-side loop form measured
+// slower than unrolled concat64 (Vec index reads per bound
+// ate the syscall saving, focus windows load 45-52), so the
+// loop lives in the runtime. The bounds vec is borrowed
+// (&Vec): by-value Vec param deep-copied 512 i64 per flush
+// (~11us/call measured, focus6 load 23-36).
+const helperWriteSlicePairs = `
+fn __gosla_write_slice_pairs(handle: u64, base: Str, se: &Vec<i64>, count: u64) -> i32 {
+    return sa_io_writev_pairs(handle, STR_PTR(base), str_len(base), VEC_AS_PTR(se), count);
+}
+`
 // flattenConcatChain splits a left-nested string + chain into its
 // operands, keeping at most cap operands (the leftmost remainder
 // stays one nested operand). ok=false below 2 operands (53484:
