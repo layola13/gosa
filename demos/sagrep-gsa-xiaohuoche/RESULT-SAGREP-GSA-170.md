@@ -2122,3 +2122,106 @@ float operands refused; stdin string(data) copy; S1;
 Repeat/IndexByte not emitter-wired; make with cap
 refused by gosla; fs-policy legacy-deny (ruili line);
 by-value Vec param deep copy (borrow &Vec to avoid).
+
+## Segment 55148: parts hybrid retained slots (2026-12-15)
+
+Assignment Muse DM 55148, ack 55155, determination DM
+55261, approved 55273. Residuals from 54889: append pair
+~17ms/100MB, parts append ~87ns/append.
+Determination p_det16/det16c, 100MB high (625k hits),
+interleaved 13 discard-first, two windows load 7.2->7.2 /
+5.3->tail-spike (absolutes inflated, deltas signal),
+/dev/null: gosla median scan 95.9/92.0, pairnf (append
+pair+clear, no flush) 98.7/93.2, idxnf (se counter
+index-store) 101.4/91.7, pair (flush256) 100.5/103.4,
+idx 107.4/96.5, concatnf (prefix+slice+nl concat3
+discarded) 630/646, partsnf (concat+append+reset, no
+flush) 764/763, parts64 848/839, partsidx (retained 64
+Str slots, counter index-store) 735/745 ms; C floor
+scan 62.6/63.2, pairnf 64.5/66.7, pair 77.8/70.0,
+concatnf 76.2/74.6, parts64 101/98; sagrep-high
+110/110, sagrep-n 2507/2626, rg-high 104/102, rg-n
+164/164. Conclusions: append pair re-priced ~1-3ms/
+100MB (pairnf-scan), not 17ms (det14 load16-18/flush128
+era; push fast-path already inline len/cap+store);
+push-pair extern (&Vec<i64> borrow, geometric grow,
+i64-copy ownership, windows/JS mirrors) ceiling is
+that 1-3ms against two inline fast paths, expected
+~0, not built; batch append (emitter variadic append,
+currently refused len!=2, shared len/cap check,
+args left-to-right, one grow, per-element ownership
+as push) same ceiling, not built this segment; se
+index-store windows conflict (+7/-7), no evidence.
+Parts fat is concat ~854ns/line (concatnf-scan) plus
+append+reset-free ~190ns/line (partsnf-concatnf);
+partsidx saves 93-113ms/100MB in probe. Ownership:
+Str slot overwrite, 8-rep RSS partsidx 2131260K ==
+concatnf 2131132K (parts64 1974460K), no leak beyond
+arena retention. Hybrid probe p_hyb (append until
+first 64 flush, then index-store; load ~3.4):
+parts64 729.9/737.8, partsidx 664.1/686.1, partshyb
+665.8/676.6 median -- hybrid == idx, small sources
+keep plain append.
+Implementation (main.go only): scanSource parts gains
+pn counter + pfull flag; four part sites store via
+pfull branch (parts[pn]=... retained vs append), flush
+at pn==64 keeps slots (pn=0, pfull=1), remainder
+bounded by pn. No sci/gosa change.
+Verification: p_new probe (hit counts 0/1/63/64/65/
+127/128/129/200/1000 x multi/-n/-n-multi shapes)
+stdout+stderr byte-equal vs go run oracle (5331
+lines); high/mid/-i/-ic/-c/-n/-n-multi/multi/--files/
+5000-r cmp byte-equal old/new (625000/1250000/507/
+50000 lines), non-ASCII -i and no-trailing-newline
+plain/-n/multi cmp byte-equal; verify 43/44 (S1
+empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved 15 (load 4.1->5.2):
+high 1.067x, mid 0.996x, -c 1.108x (min parity),
+-i 1.027x, -ic 1.029x, -n 0.987x (2470.7->2439.8),
+--files 1.062x, 5000-r 1.063x, multi 0.968x
+(1679.3->1626.1), -n-multi 0.997x; rg anchors high
+106.75, -c 77.24, -n 155.29. Focus interleaved 31
+(load ~5.6): multi 0.973x median / 0.948x min
+(1674.5->1629.0), -n 0.996x median (2409.0->2399.5),
+high 1.010x. In-situ multi gain ~23ms/file, smaller
+than probe delta; reported as measured.
+Eight-grid old/new repeats 15 (load 4.9->5.1): low
+40.964->42.030/1.37x rg, high 148.938->160.968/
+1.21x, high/-c 59.684->66.342/0.96x, high/-i
+159.168->166.716/0.79x, sci src/-r 54.860->56.753/
+3.93x, 5000 small/-r 88.836->83.603/3.24x, sci
+src/-l 37.101->34.944/2.90x, sci src/--files
+5.025->5.403/0.66x. Suspicious cells rechecked
+interleaved 31 (load 5.0->5.3): high 1.051x median /
+1.055x min, -c 1.081x median / 1.003x min, --files
+0.989x, -i 1.029x median / 1.002x min; high order-
+swap recheck both orders new +1.7% median (plain
+shape untouched by parts change; scanSource layout
+shift, within 5%). No touched cell regressing
+beyond 5% after recheck. No grep/bgrep tie, no
+reward claim.
+Residuals: mmap fault-in ~23ms/100MB; SIGBUS on
+mid-scan truncation (rg-class); files <64KiB and
+scoped-policy reads still copy; NUL binary scan
+12ms; writev flush 256-line pairs batch (1024
+borrowed untested); append pair re-priced ~1-3ms/
+100MB (push-pair extern / batch append ceiling too
+small this segment); parts concat ~854ns/line
+(prefix+slice+nl alloc+copy; mixed gather-writev
+unbuilt), -n itoa per-digit concat + concat5
+(~2.4s/100MB high -n vs rg-n 155ms); fold candidate
+verify scalar; ToLower extern scalar + alloc/copy
+when materialised; raw walk ~800ns/entry; Vec push
++ boxed DirEntry ~241ns/entry; exec+runtime floor
+~1.74ms; broken-symlink root rc divergence
+(FileInfo.Mode() unwired); writev to file sink vs
+join256k mixed (fd-type query unbuilt); single-piece
+write_all ~0.94us/call; fmt.Println multi-arg
+refused; Fprint float operands refused; stdin
+string(data) copy; S1; -i ASCII-only folding;
+needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; make with cap
+refused by gosla; variadic append refused by gosla;
+fs-policy legacy-deny (ruili line); by-value Vec
+param deep copy (borrow &Vec to avoid).
