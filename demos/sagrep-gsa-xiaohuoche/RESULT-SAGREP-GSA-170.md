@@ -1852,3 +1852,83 @@ S1; -i ASCII-only folding; needle-newline; i32 index cap
 2GiB; periodic-adversarial O(n*m); strings.LastIndex/
 Repeat/IndexByte not emitter-wired; fs-policy legacy-deny
 (ruili line).
+
+## Segment 54353: read copy vs mmap (2026-12-15)
+
+Determination DM 54387. p_det13/det13c pricing, 100MB high,
+interleaved medians 13 rounds discard first, load 9.5
+(others building, absolutes inflated ~1.6x, deltas are the
+signal), /dev/null: empty 2.92, gosla-read 136.76,
+gosla-readbin 150.76, gosla-scanplain 184.89, sagrep-c
+224.77, sagrep-high 296.35, c-openstat 1.73, c-readmalloc
+133.12, c-readscan 171.32, c-mmaptouch 22.76, c-mmapscan
+52.26, c-mmapscanrw 56.16, c-mmapscanadv 51.74,
+rg-high-mmap 144.92, rg-high-nommap 149.53, rg-c-mmap
+101.15, rg-c-nommap 104.82. Small files 5000x1600B:
+c-diropen 33.75, c-dirread 47.07, c-dirmmap 124.62,
+sagrep-5000r 257.43, rg-5000r 92.26. Conclusions:
+gosla-read equals C malloc+read (136.8 vs 133.1) -- the
+84ms quiet-window read is the kernel copy itself, no
+runtime fat; mmap+scan beats read+scan by 119ms in-window
+(fault-in 22.8), COW PROT_WRITE is free (56.2 vs 52.3) so
+buffer-write semantics survive, madvise SEQUENTIAL/WILLNEED
+gains nothing and is not added; per-small-file mmap loses
+2.6x (+15.5us/file fixed), break-even ~14KiB, threshold
+64KiB; rg mmap/no-mmap delta is small (its read path is
+already fast), the win is in our own read.
+Implementation (sci runtime only): BufferHandle gains a
+mapped flag (deinit munmaps instead of freeing);
+std_fs.readWholeFileBuffer returns a BufferHandle --
+regular files >= 64KiB and <= cap under allow/audit policy
+are mmap'd MAP_PRIVATE PROT_READ|PROT_WRITE zero-copy;
+scoped policies, small/empty files, directories and other
+non-regular files, oversize files, and mmap failures keep
+the exact copy path and error semantics. sa_fs_read_file
+routes through it; read_to_string/base64 keep copying.
+Windows w05 and the JS shim keep the copy path (same
+observable semantics). A file truncated by another process
+while mapped can SIGBUS on access, the same exposure rg
+accepts; registered as a residual.
+Correctness: p_new probe (big/small/empty/65536-edge/
+65535-under/binary-NUL/dir/missing, Vec-path mutation over
+a mapped buffer with COW file-untouched check, 50x large
+re-read churn) stdout byte-equal vs go run oracle;
+high/mid/-i/-ic/-c/-n/--files/5000-r output cmp byte-equal
+old/new (625000 lines high/mid/-i/-n, 507 --files, 50000
+5000-r); non-ASCII -i cmp byte-equal (1000 lines); verify
+43/44 (S1 empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved 15 rounds (load ~9.3):
+high 0.663x (241.90->160.47), mid 0.652x, -c 0.498x
+(178.88->89.07), -i 0.720x, -ic 0.631x, -n 0.995x,
+--files 1.041x median with min parity, 5000-r 1.019x,
+det13 read 0.026x (99.23->2.54, lazy mapping), det13
+scanplain 0.476x; rg anchors high 110.37, -c 86.57.
+Eight-grid old/new repeats 15 (load 5.84->5.52): low
+130.334->54.282/1.24x rg, high 330.726->251.800/1.57x,
+high/-c 166.897->90.491/1.15x, high/-i
+327.225->260.912/1.15x, sci src/-r 62.351->63.615/3.80x,
+5000 small/-r 82.746->85.650/3.82x, sci src/-l
+36.742->35.640/2.84x, sci src/--files 5.301->5.383/0.70x.
+Suspicious cells rechecked interleaved 31 rounds: 5000-r
+0.998x, sci/-r 0.969x, --files 1.038x median with min
+parity; no cell regressing beyond 5% after recheck. No
+grep/bgrep tie, no reward claim.
+Residuals: mmap fault-in ~23ms/100MB (page faults on scan
+touch); SIGBUS if a mapped file is truncated mid-scan
+(rg-class exposure); files <64KiB and scoped-policy reads
+still copy; NUL binary scan 12ms; writev flush 56ms (50MB
+kernel copy + 625k iovecs); int-pair appends 46ns/hit;
+newline Index + LastIndexByte 31ms combined (line-bounds
+fusion candidate); fold candidate verify scalar; ToLower
+extern scalar + alloc/copy when materialised; raw walk
+~800ns/entry; Vec push + boxed DirEntry ~241ns/entry;
+exec+runtime floor ~1.74ms empty-main; broken-symlink
+root rc divergence (FileInfo.Mode() unwired); parts append
+~87ns/append on -n/multi shapes; writev to file sink
+slower than concat copy (fd-type query); single-piece
+write_all ~0.94us/call; fmt.Println multi-arg refused;
+Fprint float operands refused; stdin string(data) copy;
+S1; -i ASCII-only folding; needle-newline; i32 index cap
+2GiB; periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; fs-policy legacy-deny
+(ruili line).

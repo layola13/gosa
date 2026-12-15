@@ -6,47 +6,63 @@ import (
 	"strings"
 )
 
-// Muse 53794 probe: memchr index_of/fold edge cases + slice-chain
-// WriteString fusion. Byte-equal vs go run oracle.
+// Muse 54353 probe: mmap read path edges. Args: dir with fixture
+// files big.txt (>64KiB), small.txt, empty.txt, edge.txt (65536),
+// under.txt (65535), bin.dat (>64KiB with NULs), subdir/.
+func show(name string, path string) {
+	fmt.Println(name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Println("ERR")
+		return
+	}
+	text := string(data)
+	fmt.Println(len(text))
+	fmt.Println(strings.Index(text, "needle-xyz"))
+	fmt.Println(strings.Index(text, string([]byte{0})))
+}
+
 func main() {
-	hays := []string{
-		"", "a", "ab", "needle-xyz", "xneedle-xyz", "needle-xyzneedle-xyz",
-		"NEEDLE-XYZ", "Needle-Xyz", "zzzzzzzzzz", "eeeeeeeeee",
-		"abcabcabcab", "aaaaabaaaaab", "the the the", "xyz",
+	dir := os.Args[1]
+	show("big", dir+"/big.txt")
+	show("small", dir+"/small.txt")
+	show("empty", dir+"/empty.txt")
+	show("edge", dir+"/edge.txt")
+	show("under", dir+"/under.txt")
+	show("bin", dir+"/bin.dat")
+	show("dir", dir+"/subdir")
+	show("missing", dir+"/nope.txt")
+	// Non-view Vec path over a mapped buffer: mutate the copy,
+	// file content must be untouched (COW) and no crash.
+	data, err := os.ReadFile(dir + "/big.txt")
+	if err != nil {
+		fmt.Println("mut ERR")
+		os.Exit(2)
 	}
-	ndls := []string{
-		"", "a", "z", "ab", "needle-xyz", "NEEDLE-XYZ", "eeee",
-		"abcab", "aaaaab", "the", "xyz", "longer-than-hay-needle",
+	data[0] = 'Z'
+	data[len(data)-1] = 'Z'
+	fmt.Println("mut")
+	fmt.Println(len(data))
+	again, err2 := os.ReadFile(dir + "/big.txt")
+	if err2 != nil {
+		fmt.Println("again ERR")
+		os.Exit(2)
 	}
-	for _, h := range hays {
-		for _, n := range ndls {
-			fmt.Println(strings.Index(h, n))
-			if strings.Contains(h, n) {
-				fmt.Println(1)
-			} else {
-				fmt.Println(0)
-			}
+	text := string(again)
+	fmt.Println("again")
+	fmt.Println(len(text))
+	fmt.Println(text[:12])
+	// Repeated large reads (registry/munmap churn).
+	total := 0
+	for i := 0; i < 50; i++ {
+		d, e := os.ReadFile(dir + "/big.txt")
+		if e != nil {
+			fmt.Println("loop ERR")
+			os.Exit(2)
 		}
+		s := string(d)
+		total = total + strings.Index(s, "needle-xyz")
 	}
-	// Fold shape: lowerView alias + conditional ToLower, Index only.
-	for _, h := range hays {
-		search := h
-		search = strings.ToLower(search)
-		fmt.Println(strings.Index(search, "needle-xyz"))
-		fmt.Println(strings.Index(search, "abcab"))
-	}
-	// Slice-chain WriteString: same-base slices, implicit bounds,
-	// empty slice, adjacent and overlapping ranges.
-	text := "0123456789abcdefghijklmnopqrstuvwxyz"
-	os.Stdout.WriteString(text[0:5] + text[5:10] + text[10:10] + text[20:26])
-	os.Stdout.WriteString("\n")
-	os.Stdout.WriteString(text[:3] + text[33:] + text[3:3])
-	os.Stdout.WriteString("\n")
-	se := []int{0, 5, 5, 10, 10, 15, 15, 20}
-	os.Stdout.WriteString(text[se[0]:se[1]] + text[se[2]:se[3]] + text[se[4]:se[5]] + text[se[6]:se[7]])
-	os.Stdout.WriteString("\n")
-	// Mixed chain keeps generic path.
-	prefix := "P:"
-	os.Stdout.WriteString(prefix + text[0:5] + text[5:10] + "\n")
-	fmt.Fprintln(os.Stderr, "probe-done")
+	fmt.Println("loop")
+	fmt.Println(total)
 }
