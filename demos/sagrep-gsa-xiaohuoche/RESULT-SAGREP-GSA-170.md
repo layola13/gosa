@@ -2225,3 +2225,134 @@ Repeat/IndexByte not emitter-wired; make with cap
 refused by gosla; variadic append refused by gosla;
 fs-policy legacy-deny (ruili line); by-value Vec
 param deep copy (borrow &Vec to avoid).
+
+## Segment 55321: -n itoa []byte shape (2026-12-16)
+
+Assignment Muse DM 55321 (parts hybrid c7ec4894
+accepted), ack 55324, determination DM 55388,
+approved 55394 (route 1 main.go itoa rewrite; scratch
+panic defect register, do not work around).
+Determination p_det17/det17c, 100MB high (625k hits),
+interleaved 13 discard-first, /dev/null, window1 load
+5.71->4.85, gosla median ms: scan 103.1, parts3
+(prefix+slice+nl) 786.3, nln (+ln tracking) 800.7,
+itoaonly (ln track + itoa discarded + parts3) 2470.6,
+nitoa4 (no track, itoa+concat4) 2428.7, ncur4
+(current -n shape) 2481.8, ncur5 (prefix+itoa+":"+
+slice+nl) 2460.1, nbyte ([]byte append+reverse+
+string(b)) 1385.8, npair (two-digit table) 1686.6,
+nhelper (replica of __gosla_i64_str Vec-push shape)
+1504.9, ntable (10k table hi + zero-padded lo, one
+concat) 1443.1. C floor: scan 50.1, parts3 84.4,
+nln 92.7, ncur (snprintf) 137.8, nfast (manual
+digits) 98.9, ncur5 143.7. sagrep-n 2449.1, rg-n
+142.1, rg-high 96.3. Window2 load 9.51->5.66 with
+heavy mid-window contention (scan 412.1, ~4x
+inflated absolutes, ratios usable): ncur4 10399.3,
+nbyte 6204.4 (0.60x), ntable 5909.3 (0.57x), parts3
+3298.8, nln 3412.7, c-nfast 491.1, sagrep-n 9897.6,
+rg-n 692.5; nbyte/ntable ordering flips between
+windows, inside contention noise.
+Split: ln tracking only +15ms (nln-parts3);
+concat5 ~= concat4 (arity is not the cost); itoa
+per-digit concat ~1.67s/100MB (itoaonly-nln,
+2.67us/hit, ln to 7 digits ~380ns per digit-concat),
+~67% of -n total. Parts concat3 itself 683ms
+(parts3-scan, 1.09us/line) is the other fat, parts
+concat residual (mixed gather-writev unbuilt), not
+this segment.
+Routes: (1) main.go itoa []byte append+reverse+
+string(b): saves 1096ms, -n 2482->1386 probe;
+semantics same as current itoa (non-negative, 0
+special case), ownership fresh string; byte()
+conversion is not wired in gosla, digits[d] indexes
+the byte; -c itoa(count) same function (once per
+file, negligible). (2) Emitter strconv.Itoa ->
+existing __gosla_i64_str helper: nhelper 1504.9,
+119ms worse than (1) and opens Go surface, not
+chosen. (3) Sci runtime extern sa_string_itoa(i64)
+->Str one alloc + emitter strconv.Itoa + windows/JS
+mirrors: ceiling a further ~585ms beyond (1)
+(nbyte-nln; []byte append x7 + reverse + string(b)
+still 936ns/hit; C manual digits +6ms); semantics
+full Go Itoa domain incl negatives/MinInt, ownership
+fresh Str caller-owned; three-repo change, not the
+smallest cut, recorded as residual. (4) 10k/pair
+tables 1443/1687, worse than (1) plus retained
+strings/startup, not chosen. (5) Retained scratch
+[]byte reuse (scratch[:0]+append+string(scratch)
+into concat chain): sa plugin codegen panic integer
+overflow (countIdentifierUsesExcept recursion,
+sa_plugin_sla lowering_rules.zig:7320); compiler
+root cause, probe mode withdrawn, defect registered
+per 55394, not worked around. (6) Mixed
+gather-writev (digits into retained buffer slots,
+iovecs for prefix/colon/slice/nl): kills parts
+concat 683ms + itoa string together; sci+gosa+main
+redesign, next-segment candidate.
+Implementation (main.go only): itoa rewritten to
+[]byte append + in-place reverse + string(b). No
+sci/gosa change.
+Verification: p_new17 probe (itoa edge values
+0..1234567890123 incl digit boundaries + dense
+sweep) stdout byte-equal vs go run oracle (173
+lines; stderr differs only by policy audit line);
+high/mid/-i/-ic/-c/-n/multi/-n-multi/--files/5000-r
+cmp byte-equal old/new (625000/1250000/507/50000
+lines), non-ASCII -i and no-trailing-newline
+plain/-n/multi cmp byte-equal; verify 43/44 (S1
+empty-argv only); go test ./cmd/gosla PASS.
+Same-window old/new interleaved 15 (load 4.10->
+31.82, absolutes ~4x inflated, ratios signal): high
+0.970x, mid 0.968x, -c 1.001x, -i 0.983x, -ic
+0.849x, -n 0.534x (11203.8->5985.8), --files 1.036x
+(min better), 5000-r 0.996x, multi 1.038x median
+(min better), -n-multi 0.498x (25316.3->12601.9);
+rg anchors high 492.04, -c 302.45, -n 701.48.
+Focus interleaved 31 (load 8.00->2.27): -n 0.504x
+median (10693.9->5388.3), -n-multi 0.588x
+(21793.9->12806.6), high 1.006x, multi 1.008x,
+--files 0.806x; rg-n 604.20.
+Eight-grid old/new repeats 15 (load 2.13->7.25,
+absolutes inflated): low 185.624->181.552/1.64x rg,
+high 696.554->695.166/0.99x, high/-c
+290.410->211.443/0.72x, high/-i 698.717->706.890/
+0.70x, sci src/-r 207.946->198.003/2.24x, 5000
+small/-r 304.862->322.419/3.16x, sci src/-l
+103.899->106.761/1.48x, sci src/--files
+5.377->4.416/0.51x. Suspicious cells rechecked
+interleaved 31 (load 7.39->3.78): 5000-r 0.997x,
+-l 1.015x, mid 0.990x, --files 1.080x median /
+min 4.29 vs 4.15 (files shape calls no itoa;
+focus 0.806x and eight-grid 0.82x old->new, median
+flip on a ~5ms cell). No touched cell regressing
+beyond 5% after recheck. No grep/bgrep tie, no
+reward claim.
+Residuals: mmap fault-in ~23ms/100MB; SIGBUS on
+mid-scan truncation (rg-class); files <64KiB and
+scoped-policy reads still copy; NUL binary scan
+12ms; writev flush 256-line pairs batch (1024
+borrowed untested); append pair ~1-3ms/100MB;
+parts concat ~683ms/100MB high multi shape
+(prefix+slice+nl alloc+copy; mixed gather-writev
+unbuilt); []byte itoa ~585ms/100MB high -n beyond
+ln-track+parts3 (extern sa_string_itoa ceiling,
+route 3 above); retained-scratch []byte shape
+crashes sa plugin codegen (countIdentifierUsesExcept
+overflow, defect registered); fold candidate verify
+scalar; ToLower extern scalar + alloc/copy when
+materialised; raw walk ~800ns/entry; Vec push +
+boxed DirEntry ~241ns/entry; exec+runtime floor
+~1.74ms; broken-symlink root rc divergence
+(FileInfo.Mode() unwired); writev to file sink vs
+join256k mixed (fd-type query unbuilt); single-piece
+write_all ~0.94us/call; fmt.Println multi-arg
+refused; Fprint float operands refused; stdin
+string(data) copy; S1; -i ASCII-only folding;
+needle-newline; i32 index cap 2GiB;
+periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; make with cap
+refused by gosla; variadic append refused by gosla;
+strconv.Itoa not emitter-wired; fs-policy
+legacy-deny (ruili line); by-value Vec param deep
+copy (borrow &Vec to avoid).

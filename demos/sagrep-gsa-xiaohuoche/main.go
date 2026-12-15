@@ -83,18 +83,33 @@ func readDirOK(p string) bool {
 // high, Index-call overhead ~3.6us). A needle containing a
 // newline byte is not given GNU grep's multi-pattern semantics.
 // itoa renders a non-negative int (strconv.Itoa is not wired).
+// 55321: []byte append + reverse + string(b) instead of
+// per-digit concat (det17: itoa concat ~1.67s/100MB high -n,
+// byte shape saves ~1.10s; byte() conversion is not wired in
+// gosla, digits[d] indexes the byte). Retained-scratch reuse
+// crashes the sa plugin codegen (countIdentifierUsesExcept
+// recursion overflow), so the buffer is fresh per call.
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
 	}
 	digits := "0123456789"
-	s := digits[:0]
+	b := []byte{}
 	for n > 0 {
 		d := n - (n/10)*10
-		s = digits[d:d+1] + s
+		b = append(b, digits[d])
 		n = n / 10
 	}
-	return s
+	i := 0
+	j := len(b) - 1
+	for i < j {
+		t := b[i]
+		b[i] = b[j]
+		b[j] = t
+		i = i + 1
+		j = j - 1
+	}
+	return string(b)
 }
 
 func scanSource(text string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool, flagI bool) int {
