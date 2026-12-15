@@ -1932,3 +1932,96 @@ S1; -i ASCII-only folding; needle-newline; i32 index cap
 2GiB; periodic-adversarial O(n*m); strings.LastIndex/
 Repeat/IndexByte not emitter-wired; fs-policy legacy-deny
 (ruili line).
+
+## Segment 54671: newline fusion + int-pair append (2026-12-15)
+
+Assignment Muse DM 54671, ack 54673, determination DM
+54690. Residuals from 54353: newline Index + LastIndexByte
+~31ms/100MB high, int-pair appends ~46ns/hit.
+Determination p_det14/det14c, 100MB high (625k hits,
+needle at line start), interleaved medians 13 rounds
+discard first, load 16.4->18.0 (absolutes inflated,
+deltas are the signal), /dev/null, SA_POLICY_ALLOW_ALL=1:
+empty 2.55 / read 2.72 / scanplain (needle Index only)
+89.24 / nl (+Index("\n")) 109.10 / bounds
+(+LastIndexByte) 106.89 / pair (+append x2, reset at
+128) 124.03 / packed (single packed append) 151.36 /
+idxstore (make 128 index stores) 117.92 / clear (append
+pair + se=se[:0] retained cap) 112.67 / bounds-mid
+132.87 / pair-mid 146.48 ms; C floor scan 136.15 / nl
+177.99 / bounds 180.98 / pair 165.08 / idxstore 173.34
+(read+scan dominates, bounds/pair near-free in C);
+sagrep-c 119.32 / sagrep-high 179.15 / rg-high 141.51 /
+rg-c 111.60. Conclusions: newline Index through
+index_rel->index_of len-1 dispatch costs +19.9ms
+(32ns/hit), the bounds-side fat; LastIndexByte direct
+extern is already cheap (delta ~0), so a fused
+line-bounds extern has no evidence and was not built;
+append pair +17.1ms (27ns/hit, +24ms by min); packed
+mul/div/mod is worse, dropped; idxstore saves ~6ms;
+clear saves ~11ms and is a one-line main.go change (the
+53354 parts []string clear-slower result does not
+transfer to []int, measured here; rechecked in situ).
+make([]int, 0, 128) is refused by gosla ("make with 3
+args not yet supported"), so presize is not available.
+Implementation: sci runtime sa_string_index_byte(hay,
+from, byte) direct indexOfScalarPos scalar search,
+relative result, -1 absent, from>len -1 (string.zig,
+windows w07 mirror, JS shim mirror, string.sai decl);
+gosa emitter inlines it for strings.Index/Contains with
+a 1-byte string literal needle, slice-from and plain
+shapes, pure hay only, fold (lowerView) shapes keep
+index_rel; oracle expectations updated for the two
+1-byte-literal cases. main.go se flush reset
+se=[]int{} -> se=se[:0] retained-cap clear. The -n ln
+loop newline Index benefits from the same inline (2
+index_byte sites in sagrep .sla).
+Verification: p_new probe (1-byte literal Index/Contains
+slice-from/plain/absent/at-end/empty, fold shape, se
+clear flush checksum 625000/62499950000000) stdout
+byte-equal vs go run oracle; JS shim under node ALL
+PASS; high/mid/-i/-ic/-c/-n/--files/5000-r output cmp
+byte-equal old/new (625000 lines high/mid/-i/-n, 507
+--files, 50000 5000-r); non-ASCII -i cmp byte-equal
+(1000 lines); verify 43/44 (S1 empty-argv only); go
+test ./cmd/gosla PASS.
+Same-window old/new interleaved 15 rounds (load
+15.5->19.0): high 0.688x (211.41->145.47), mid 0.983x,
+-c 0.697x (119.82->83.57, index_byte isolated: -c has
+no append/LastIndexByte), -i 0.834x, -ic 0.721x, -n
+0.993x, --files 1.231x median with min parity
+(3.65 vs 3.69), 5000-r 0.904x, det14 nl 0.924x, det14
+pair-new/pair-old 1.108x (load noise; nl alone
+improved), det14 clear/pair-new 0.960x; rg anchors
+high 163.63, -c 132.16.
+Eight-grid old/new repeats 15 (load 14.9->15.9): low
+66.072->53.582/1.35x rg, high 311.706->277.981/1.24x,
+high/-c 110.300->96.323/0.91x, high/-i
+342.927->287.927/0.87x, sci src/-r 95.372->87.727/
+4.33x, 5000 small/-r 129.278->131.508/3.10x, sci
+src/-l 43.725->46.618/2.91x, sci src/--files
+6.725->7.379/0.70x. Suspicious cells rechecked
+interleaved 31 rounds (load 16.6->18.1): 5000-r 0.902x,
+-l 0.915x, mid 0.961x, --files 1.072x median with min
+parity (3.70 vs 3.62; --files path untouched by this
+segment); no touched cell regressing beyond 5% after
+recheck. No grep/bgrep tie, no reward claim.
+Residuals: mmap fault-in ~23ms/100MB; SIGBUS on
+mid-scan truncation (rg-class); files <64KiB and
+scoped-policy reads still copy; NUL binary scan 12ms;
+writev flush 56ms; append pair now ~17ms/100MB high
+(clear-reset; push extern pair fusion unbuilt);
+LastIndexByte ~free, newline Index now direct memchr;
+fold candidate verify scalar; ToLower extern scalar +
+alloc/copy when materialised; raw walk ~800ns/entry;
+Vec push + boxed DirEntry ~241ns/entry; exec+runtime
+floor ~1.74ms; broken-symlink root rc divergence
+(FileInfo.Mode() unwired); parts append ~87ns/append
+on -n/multi shapes; writev to file sink slower than
+concat copy (fd-type query); single-piece write_all
+~0.94us/call; fmt.Println multi-arg refused; Fprint
+float operands refused; stdin string(data) copy; S1;
+-i ASCII-only folding; needle-newline; i32 index cap
+2GiB; periodic-adversarial O(n*m); strings.LastIndex/
+Repeat/IndexByte not emitter-wired; make with cap
+refused by gosla; fs-policy legacy-deny (ruili line).
