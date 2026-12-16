@@ -2883,3 +2883,110 @@ Repeat/IndexByte/Itoa unwired; make-cap/variadic
 append refused; fs-policy legacy-deny (ruili);
 by-value Vec deep copy; windows dense fallback
 Horspool (no memmem), fold index unchanged.
+
+## Segment 56985 (2026-12-16): prefix-pairs writev
+## for multi-file print; low/sci-r pricing det23
+
+Assignment Muse DM 56985, determination DM
+57047, continue DM 57302. Pricing det23/det23b/
+det23c interleaved discard-first, load drift
+8.3->1.8, medians ms: sci-r (10833 matches,
+1.40MB out) collect 7.4, collectnp 5.5, gather
+100.6, streamc 104-109, streamfull (parts, no
+write) 109-113, streamse (int pairs, no write)
+105-121, streamwrite (parts+64-flush) 170-186,
+sagrep -r 116-179, rg -j1 min 18. flat5000
+(250k matches, 7.55MB): collectnp 15.6,
+streamc 282-293, streamfull 318-396, streamse
+287-300, streamconcat 553, streamwrite
+490-500, sagrep -r 483-490, rg -j1 311. low
+(100MB, 125 matches): sagrep 183-190, -c
+104-107, rg -j1 119, mmap untouched 3.6, NUL
+traversal 106, scan traversal 104-109, two
+traversals 180-190.
+Conclusions: (1) parts/print first attackable:
+parts slots ~+96ms/250k (~390ns/match), flush
+write layer ~+103ms (Vec index-read clone-on-
+extract, 64 clones/flush ~340ns/clone); se int
+pairs no-write only ~+7ms/250k over count;
+slice-chain flush equally expensive. Plain
+shape already se+sa_io_writev_pairs; multi
+shape (prefix+line) had no gather path.
+(2) Walk concat small: sci collect vs collectnp
+~1.9ms median, flat p25 diff 0.7ms/5000;
+~880ns/entry, residual. (3) Low = two 100MB
+traversals (NUL check + needle scan, each
+~104-107ms); -c skips NUL; rg -j1 119 fused.
+Fused NUL into pairIndex needs new extern
+semantics, next-segment candidate.
+
+Implementation: runtime extern
+sa_io_writev_pairs_prefix(handle, prefix, base,
+pairs, offset, count) alternating shared
+prefix iovec with each [lo,hi] line slice,
+512-pair stack chunks, bounds clamp as
+sa_io_writev_pairs; windows w10 mirror +
+sa_std_windows re-exports (also added missing
+sa_io_writev_pairs re-export), sa_std.h,
+io.sai, JS shim. Gosla pattern prefixSlicePairs
+recognizes WriteString chains alternating one
+string-ident prefix with slices of one base at
+consecutive vec index pairs, literal bounds or
+shared si offset ((si as u64)/2); helper
+__gosla_write_slice_pairs_prefix. main.go
+scanMulti rewritten to se int pairs: 256-line
+literal flush at len(se)==512, remainder
+32/16/8/4/2/1 si-offset chains, unterminated
+final line + needNL. -n itoa shapes untouched.
+Note: sa binary baked archive path points at
+55870 tree; build-exe needs libsa_std.a copied
+into SA_STD_DIR (sci/sa_std) or link uses stale
+archive -- undefined symbol exposed it; old/new
+both rebuilt against new lib for clean A/B.
+
+Verification: p_new23 probe (literal chains,
+si-offset, single pair, empty/whole slices)
+byte-equal vs go run oracle; JS shim extracted
+under node pass (offset/clamp/bad handle).
+Old/new cmp byte-equal high/low/mid/-i/-ic/-c/
+-n/--files/5000-r/sci-r/sci-rc/smalltree/multi/
+-n-multi/files-flat/files-tree/-l/non-ASCII -i.
+Verify 43/44, S1 empty-argv only; go test
+./cmd/gosla PASS (540.8s, load).
+
+Same-window interleaved 16 discard-first, load
+5.8->24.3, median ratios: multi 0.231,
+5000-r 0.649, sci-r 0.973 (min 0.916), high
+0.842, low 0.845, -ic 0.843, smalltree 0.908,
+sci-rc 0.610, -l 0.548; suspicious -i 1.361,
+--files 4.347, tree-c 1.145, -n-multi 1.144,
+mid 1.040. Focus recheck 21 rounds load
+7.8->15.9: sci-r 0.853 (min 0.735), multi
+0.213, 5000-r 0.924, --files 0.723, tree-c
+0.893, -l 0.945, -c 0.940; -i 1.128 (min
+0.933), -n-multi 1.095 (min 1.022), mid 1.141
+(min 1.082), low 1.194 (min 1.024), smalltree
+1.084 (min 0.915) -- untouched paths, absolutes
+~3x quiet values, load artifacts; no touched
+cell regressing. Eight-grid repeats 15, load
+6.5->6.1, new median/rg: low 59.6/1.34x (old
+58.2/1.31x), high 165.1/1.04x, -c 72.3/0.86x,
+-i 174.9/0.79x, sci-r 35.1/1.97x (old
+46.9/2.64x), 5000-r 70.7/2.75x (old 74.5/
+2.90x), -l 25.8/2.09x, --files 5.06/0.63x.
+No grep/bgrep tie, no reward claim.
+
+Landed: sci main (this segment), gosa main
+(this segment), gosa branch sagrep-gsa-
+xiaohuoche (this commit), sala branch
+sagrep-gsa-xiaohuoche (this commit).
+
+Residuals: low NUL+scan double traversal
+(fused-NUL extern candidate); -n itoa slots/
+extern ceiling, parts/print for -n shapes;
+ReadFile/policy per-file (ruili); walk concat
+~880ns/entry, raw walk ~800ns/entry; gather
+retention; mmap fault-in; scalar fold verify;
+threads ceiling no SLA surface; S1; windows
+dense fallback Horspool; fold index unchanged;
+sa baked archive path stale-lib trap.

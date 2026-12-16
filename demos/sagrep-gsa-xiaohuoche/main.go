@@ -130,10 +130,16 @@ func scanMulti(text string, needle string, prefix string, flagI bool) int {
 		search = strings.ToLower(text)
 	}
 	count := 0
-	parts := []string{}
-	pn := 0
-	pfull := 0
+	// 56985 prefix-pairs print: se int pairs + prefix/slice
+	// chains fuse into the runtime prefix-pairs gather-write
+	// (det23: parts slots ~390ns/match + flush index-read
+	// clones ~340ns on flat5000; se pairs ~7ms/250k over
+	// count). An unterminated final line keeps pair
+	// (start, len) and the missing newline is written after
+	// the remainder flush (it is the last line).
+	se := []int{}
 	pos := 0
+	needNL := false
 	for {
 		rel := strings.Index(search[pos:], needle)
 		if rel < 0 {
@@ -147,46 +153,52 @@ func scanMulti(text string, needle string, prefix string, flagI bool) int {
 			end = m + nl
 		}
 		start := strings.LastIndexByte(text[:m], 10) + 1
-		tail := text[start:end]
+		se = append(se, start)
 		if end < len(text) {
-			tail = text[start : end+1]
+			se = append(se, end+1)
 		} else {
-			tail = text[start:end] + "\n"
+			se = append(se, end)
+			needNL = true
 		}
-			if pfull == 1 {
-				parts[pn] = prefix[0:len(prefix)]
-			} else {
-				parts = append(parts, prefix[0:len(prefix)])
-			}
-			pn = pn + 1
-			if pfull == 1 {
-				parts[pn] = tail
-			} else {
-				parts = append(parts, tail)
-			}
-			pn = pn + 1
-		if pn == 64 {
-			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47] + parts[48] + parts[49] + parts[50] + parts[51] + parts[52] + parts[53] + parts[54] + parts[55] + parts[56] + parts[57] + parts[58] + parts[59] + parts[60] + parts[61] + parts[62] + parts[63])
-			pn = 0
-			pfull = 1
+		if len(se) == 512 {
+			os.Stdout.WriteString(prefix + text[se[0]:se[1]] + prefix + text[se[2]:se[3]] + prefix + text[se[4]:se[5]] + prefix + text[se[6]:se[7]] + prefix + text[se[8]:se[9]] + prefix + text[se[10]:se[11]] + prefix + text[se[12]:se[13]] + prefix + text[se[14]:se[15]] + prefix + text[se[16]:se[17]] + prefix + text[se[18]:se[19]] + prefix + text[se[20]:se[21]] + prefix + text[se[22]:se[23]] + prefix + text[se[24]:se[25]] + prefix + text[se[26]:se[27]] + prefix + text[se[28]:se[29]] + prefix + text[se[30]:se[31]] + prefix + text[se[32]:se[33]] + prefix + text[se[34]:se[35]] + prefix + text[se[36]:se[37]] + prefix + text[se[38]:se[39]] + prefix + text[se[40]:se[41]] + prefix + text[se[42]:se[43]] + prefix + text[se[44]:se[45]] + prefix + text[se[46]:se[47]] + prefix + text[se[48]:se[49]] + prefix + text[se[50]:se[51]] + prefix + text[se[52]:se[53]] + prefix + text[se[54]:se[55]] + prefix + text[se[56]:se[57]] + prefix + text[se[58]:se[59]] + prefix + text[se[60]:se[61]] + prefix + text[se[62]:se[63]] + prefix + text[se[64]:se[65]] + prefix + text[se[66]:se[67]] + prefix + text[se[68]:se[69]] + prefix + text[se[70]:se[71]] + prefix + text[se[72]:se[73]] + prefix + text[se[74]:se[75]] + prefix + text[se[76]:se[77]] + prefix + text[se[78]:se[79]] + prefix + text[se[80]:se[81]] + prefix + text[se[82]:se[83]] + prefix + text[se[84]:se[85]] + prefix + text[se[86]:se[87]] + prefix + text[se[88]:se[89]] + prefix + text[se[90]:se[91]] + prefix + text[se[92]:se[93]] + prefix + text[se[94]:se[95]] + prefix + text[se[96]:se[97]] + prefix + text[se[98]:se[99]] + prefix + text[se[100]:se[101]] + prefix + text[se[102]:se[103]] + prefix + text[se[104]:se[105]] + prefix + text[se[106]:se[107]] + prefix + text[se[108]:se[109]] + prefix + text[se[110]:se[111]] + prefix + text[se[112]:se[113]] + prefix + text[se[114]:se[115]] + prefix + text[se[116]:se[117]] + prefix + text[se[118]:se[119]] + prefix + text[se[120]:se[121]] + prefix + text[se[122]:se[123]] + prefix + text[se[124]:se[125]] + prefix + text[se[126]:se[127]] + prefix + text[se[128]:se[129]] + prefix + text[se[130]:se[131]] + prefix + text[se[132]:se[133]] + prefix + text[se[134]:se[135]] + prefix + text[se[136]:se[137]] + prefix + text[se[138]:se[139]] + prefix + text[se[140]:se[141]] + prefix + text[se[142]:se[143]] + prefix + text[se[144]:se[145]] + prefix + text[se[146]:se[147]] + prefix + text[se[148]:se[149]] + prefix + text[se[150]:se[151]] + prefix + text[se[152]:se[153]] + prefix + text[se[154]:se[155]] + prefix + text[se[156]:se[157]] + prefix + text[se[158]:se[159]] + prefix + text[se[160]:se[161]] + prefix + text[se[162]:se[163]] + prefix + text[se[164]:se[165]] + prefix + text[se[166]:se[167]] + prefix + text[se[168]:se[169]] + prefix + text[se[170]:se[171]] + prefix + text[se[172]:se[173]] + prefix + text[se[174]:se[175]] + prefix + text[se[176]:se[177]] + prefix + text[se[178]:se[179]] + prefix + text[se[180]:se[181]] + prefix + text[se[182]:se[183]] + prefix + text[se[184]:se[185]] + prefix + text[se[186]:se[187]] + prefix + text[se[188]:se[189]] + prefix + text[se[190]:se[191]] + prefix + text[se[192]:se[193]] + prefix + text[se[194]:se[195]] + prefix + text[se[196]:se[197]] + prefix + text[se[198]:se[199]] + prefix + text[se[200]:se[201]] + prefix + text[se[202]:se[203]] + prefix + text[se[204]:se[205]] + prefix + text[se[206]:se[207]] + prefix + text[se[208]:se[209]] + prefix + text[se[210]:se[211]] + prefix + text[se[212]:se[213]] + prefix + text[se[214]:se[215]] + prefix + text[se[216]:se[217]] + prefix + text[se[218]:se[219]] + prefix + text[se[220]:se[221]] + prefix + text[se[222]:se[223]] + prefix + text[se[224]:se[225]] + prefix + text[se[226]:se[227]] + prefix + text[se[228]:se[229]] + prefix + text[se[230]:se[231]] + prefix + text[se[232]:se[233]] + prefix + text[se[234]:se[235]] + prefix + text[se[236]:se[237]] + prefix + text[se[238]:se[239]] + prefix + text[se[240]:se[241]] + prefix + text[se[242]:se[243]] + prefix + text[se[244]:se[245]] + prefix + text[se[246]:se[247]] + prefix + text[se[248]:se[249]] + prefix + text[se[250]:se[251]] + prefix + text[se[252]:se[253]] + prefix + text[se[254]:se[255]] + prefix + text[se[256]:se[257]] + prefix + text[se[258]:se[259]] + prefix + text[se[260]:se[261]] + prefix + text[se[262]:se[263]] + prefix + text[se[264]:se[265]] + prefix + text[se[266]:se[267]] + prefix + text[se[268]:se[269]] + prefix + text[se[270]:se[271]] + prefix + text[se[272]:se[273]] + prefix + text[se[274]:se[275]] + prefix + text[se[276]:se[277]] + prefix + text[se[278]:se[279]] + prefix + text[se[280]:se[281]] + prefix + text[se[282]:se[283]] + prefix + text[se[284]:se[285]] + prefix + text[se[286]:se[287]] + prefix + text[se[288]:se[289]] + prefix + text[se[290]:se[291]] + prefix + text[se[292]:se[293]] + prefix + text[se[294]:se[295]] + prefix + text[se[296]:se[297]] + prefix + text[se[298]:se[299]] + prefix + text[se[300]:se[301]] + prefix + text[se[302]:se[303]] + prefix + text[se[304]:se[305]] + prefix + text[se[306]:se[307]] + prefix + text[se[308]:se[309]] + prefix + text[se[310]:se[311]] + prefix + text[se[312]:se[313]] + prefix + text[se[314]:se[315]] + prefix + text[se[316]:se[317]] + prefix + text[se[318]:se[319]] + prefix + text[se[320]:se[321]] + prefix + text[se[322]:se[323]] + prefix + text[se[324]:se[325]] + prefix + text[se[326]:se[327]] + prefix + text[se[328]:se[329]] + prefix + text[se[330]:se[331]] + prefix + text[se[332]:se[333]] + prefix + text[se[334]:se[335]] + prefix + text[se[336]:se[337]] + prefix + text[se[338]:se[339]] + prefix + text[se[340]:se[341]] + prefix + text[se[342]:se[343]] + prefix + text[se[344]:se[345]] + prefix + text[se[346]:se[347]] + prefix + text[se[348]:se[349]] + prefix + text[se[350]:se[351]] + prefix + text[se[352]:se[353]] + prefix + text[se[354]:se[355]] + prefix + text[se[356]:se[357]] + prefix + text[se[358]:se[359]] + prefix + text[se[360]:se[361]] + prefix + text[se[362]:se[363]] + prefix + text[se[364]:se[365]] + prefix + text[se[366]:se[367]] + prefix + text[se[368]:se[369]] + prefix + text[se[370]:se[371]] + prefix + text[se[372]:se[373]] + prefix + text[se[374]:se[375]] + prefix + text[se[376]:se[377]] + prefix + text[se[378]:se[379]] + prefix + text[se[380]:se[381]] + prefix + text[se[382]:se[383]] + prefix + text[se[384]:se[385]] + prefix + text[se[386]:se[387]] + prefix + text[se[388]:se[389]] + prefix + text[se[390]:se[391]] + prefix + text[se[392]:se[393]] + prefix + text[se[394]:se[395]] + prefix + text[se[396]:se[397]] + prefix + text[se[398]:se[399]] + prefix + text[se[400]:se[401]] + prefix + text[se[402]:se[403]] + prefix + text[se[404]:se[405]] + prefix + text[se[406]:se[407]] + prefix + text[se[408]:se[409]] + prefix + text[se[410]:se[411]] + prefix + text[se[412]:se[413]] + prefix + text[se[414]:se[415]] + prefix + text[se[416]:se[417]] + prefix + text[se[418]:se[419]] + prefix + text[se[420]:se[421]] + prefix + text[se[422]:se[423]] + prefix + text[se[424]:se[425]] + prefix + text[se[426]:se[427]] + prefix + text[se[428]:se[429]] + prefix + text[se[430]:se[431]] + prefix + text[se[432]:se[433]] + prefix + text[se[434]:se[435]] + prefix + text[se[436]:se[437]] + prefix + text[se[438]:se[439]] + prefix + text[se[440]:se[441]] + prefix + text[se[442]:se[443]] + prefix + text[se[444]:se[445]] + prefix + text[se[446]:se[447]] + prefix + text[se[448]:se[449]] + prefix + text[se[450]:se[451]] + prefix + text[se[452]:se[453]] + prefix + text[se[454]:se[455]] + prefix + text[se[456]:se[457]] + prefix + text[se[458]:se[459]] + prefix + text[se[460]:se[461]] + prefix + text[se[462]:se[463]] + prefix + text[se[464]:se[465]] + prefix + text[se[466]:se[467]] + prefix + text[se[468]:se[469]] + prefix + text[se[470]:se[471]] + prefix + text[se[472]:se[473]] + prefix + text[se[474]:se[475]] + prefix + text[se[476]:se[477]] + prefix + text[se[478]:se[479]] + prefix + text[se[480]:se[481]] + prefix + text[se[482]:se[483]] + prefix + text[se[484]:se[485]] + prefix + text[se[486]:se[487]] + prefix + text[se[488]:se[489]] + prefix + text[se[490]:se[491]] + prefix + text[se[492]:se[493]] + prefix + text[se[494]:se[495]] + prefix + text[se[496]:se[497]] + prefix + text[se[498]:se[499]] + prefix + text[se[500]:se[501]] + prefix + text[se[502]:se[503]] + prefix + text[se[504]:se[505]] + prefix + text[se[506]:se[507]] + prefix + text[se[508]:se[509]] + prefix + text[se[510]:se[511]])
+			se = se[:0]
 		}
 		if nl < 0 {
 			break
 		}
 		pos = end + 1
 	}
-	mi := 0
-	for mi+4 <= pn {
-		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3])
-		mi = mi + 4
+	si := 0
+	for si+64 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]] + prefix + text[se[si+16]:se[si+17]] + prefix + text[se[si+18]:se[si+19]] + prefix + text[se[si+20]:se[si+21]] + prefix + text[se[si+22]:se[si+23]] + prefix + text[se[si+24]:se[si+25]] + prefix + text[se[si+26]:se[si+27]] + prefix + text[se[si+28]:se[si+29]] + prefix + text[se[si+30]:se[si+31]] + prefix + text[se[si+32]:se[si+33]] + prefix + text[se[si+34]:se[si+35]] + prefix + text[se[si+36]:se[si+37]] + prefix + text[se[si+38]:se[si+39]] + prefix + text[se[si+40]:se[si+41]] + prefix + text[se[si+42]:se[si+43]] + prefix + text[se[si+44]:se[si+45]] + prefix + text[se[si+46]:se[si+47]] + prefix + text[se[si+48]:se[si+49]] + prefix + text[se[si+50]:se[si+51]] + prefix + text[se[si+52]:se[si+53]] + prefix + text[se[si+54]:se[si+55]] + prefix + text[se[si+56]:se[si+57]] + prefix + text[se[si+58]:se[si+59]] + prefix + text[se[si+60]:se[si+61]] + prefix + text[se[si+62]:se[si+63]])
+		si = si + 64
 	}
-	for mi < pn {
-		os.Stdout.WriteString(parts[mi])
-		mi = mi + 1
+	for si+32 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]] + prefix + text[se[si+16]:se[si+17]] + prefix + text[se[si+18]:se[si+19]] + prefix + text[se[si+20]:se[si+21]] + prefix + text[se[si+22]:se[si+23]] + prefix + text[se[si+24]:se[si+25]] + prefix + text[se[si+26]:se[si+27]] + prefix + text[se[si+28]:se[si+29]] + prefix + text[se[si+30]:se[si+31]])
+		si = si + 32
+	}
+	for si+16 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]])
+		si = si + 16
+	}
+	for si+8 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]])
+		si = si + 8
+	}
+	for si+4 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]])
+		si = si + 4
+	}
+	for si+2 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]])
+		si = si + 2
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
 	}
 	return count
 }
-
 func scanN(text string, needle string, flagI bool) int {
 	search := text
 	if flagI {
