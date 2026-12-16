@@ -1630,6 +1630,17 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 				// multi-source shape pays neither parts-slot stores
 				// nor Vec index-read clones at flush (det23: parts
 				// ~390ns/match + clone ~340ns on flat5000).
+				// 57880 num-pairs print: [prefix +] strconv.Itoa(se[3i])
+				// + ":" + base[se[3i+1]:se[3i+2]] + ... fuses into the
+				// runtime num-pairs gather-write (itoa into stack
+				// buffers), so the -n shape pays neither the fresh
+				// []byte itoa alloc nor parts-slot stores per match.
+				if prefix, base, vec, offset, count, ok := e.numSlicePairs(ops); ok {
+					e.needWriteNumPairs = true
+					rc := e.tmp()
+					e.line("let %s: i32 = __gosla_write_num_pairs(%s, %s, %s, &%s, %s, %d);", rc, handle, prefix, base, vec, offset, count)
+					return "", true, nil
+				}
 				if prefix, base, vec, offset, count, ok := e.prefixSlicePairs(ops); ok {
 					e.needWritePairsPrefix = true
 					rc := e.tmp()
@@ -1920,6 +1931,11 @@ func (e *emitter) emitHelpers() {
 		e.useIo = true
 		e.sb.WriteString(helperWritePairsPrefix)
 	}
+	if e.needWriteNumPairs {
+		e.useStr = true
+		e.useIo = true
+		e.sb.WriteString(helperWriteNumPairs)
+	}
 }
 
 // sliceChainBounds reports whether every operand is a slice of the
@@ -2152,11 +2168,186 @@ fn __gosla_write_slice_pairs_at(handle: u64, base: Str, se: &Vec<i64>, offset: u
 }
 `
 
+// helperWriteNumPairs is the -n form (57880): one runtime
+// sa_io_writev_num_pairs call renders itoa(num)+":" into
+// stack buffers and gathers prefix?/num/line iovecs from
+// [num, lo, hi] triples.
+const helperWriteNumPairs = `
+fn __gosla_write_num_pairs(handle: u64, prefix: Str, base: Str, se: &Vec<i64>, offset: u64, count: u64) -> i32 {
+    return sa_io_writev_num_pairs(handle, STR_PTR(prefix), str_len(prefix), STR_PTR(base), str_len(base), VEC_AS_PTR(se), offset, count);
+}
+`
+
 const helperWritePairsPrefix = `
 fn __gosla_write_slice_pairs_prefix(handle: u64, prefix: Str, base: Str, se: &Vec<i64>, offset: u64, count: u64) -> i32 {
     return sa_io_writev_pairs_prefix(handle, STR_PTR(prefix), str_len(prefix), STR_PTR(base), str_len(base), VEC_AS_PTR(se), offset, count);
 }
 `
+
+// numSlicePairs reports whether ops repeat
+// [prefix +] strconv.Itoa(se[3i]) + ":" + base[se[3i+1]:se[3i+2]]
+// (57880), bounds optionally under one shared offset ident
+// (se[si], se[si+1], se[si+2], se[si+3], ...). Returns
+// emitted prefix/base texts (prefix is "" without the prefix
+// operand), the vec name, the emitted triple-offset text and
+// the line count.
+func (e *emitter) numSlicePairs(ops []ast.Expr) (string, string, string, string, int, bool) {
+	isItoa := func(x ast.Expr) (ast.Expr, bool) {
+		call, ok := ast.Unparen(x).(*ast.CallExpr)
+		if !ok || !e.isPkgSel(call.Fun, "strconv", "Itoa") || len(call.Args) != 1 {
+			return nil, false
+		}
+		return call.Args[0], true
+	}
+	per := 0
+	prefixName := ""
+	if _, ok := isItoa(ops[0]); ok {
+		per = 3
+	} else if len(ops) >= 4 {
+		pid, ok := ast.Unparen(ops[0]).(*ast.Ident)
+		if !ok {
+			return "", "", "", "", 0, false
+		}
+		if t := e.info.TypeOf(ops[0]); t == nil || !e.isString(t) {
+			return "", "", "", "", 0, false
+		}
+		if _, ok := isItoa(ops[1]); !ok {
+			return "", "", "", "", 0, false
+		}
+		per = 4
+		prefixName = pid.Name
+	} else {
+		return "", "", "", "", 0, false
+	}
+	if len(ops)%per != 0 {
+		return "", "", "", "", 0, false
+	}
+	lines := len(ops) / per
+	base := ""
+	vec := ""
+	offsetName := ""
+	offset := "0 as u64"
+	// checkIdx verifies expr is vec[want] (literal) or
+	// vec[offset+want] under the one shared offset ident.
+	checkIdx := func(expr ast.Expr, want int) bool {
+		ix, ok := ast.Unparen(expr).(*ast.IndexExpr)
+		if !ok {
+			return false
+		}
+		id, ok := ast.Unparen(ix.X).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if vec == "" {
+			vec = id.Name
+		} else if id.Name != vec {
+			return false
+		}
+		switch ix2 := ast.Unparen(ix.Index).(type) {
+		case *ast.BasicLit:
+			if ix2.Kind != token.INT {
+				return false
+			}
+			n, err := strconv.Atoi(ix2.Value)
+			if err != nil || n != want || offsetName != "" {
+				return false
+			}
+		case *ast.Ident:
+			if want != 0 {
+				return false
+			}
+			if offsetName == "" {
+				offsetName = ix2.Name
+				v, err := e.expr(ix2)
+				if err != nil {
+					return false
+				}
+				offset = fmt.Sprintf("(%s as u64) / 3", v)
+			} else if ix2.Name != offsetName {
+				return false
+			}
+		case *ast.BinaryExpr:
+			if ix2.Op != token.ADD {
+				return false
+			}
+			oid, ok := ast.Unparen(ix2.X).(*ast.Ident)
+			if !ok {
+				return false
+			}
+			lit, ok := ast.Unparen(ix2.Y).(*ast.BasicLit)
+			if !ok || lit.Kind != token.INT {
+				return false
+			}
+			n, err := strconv.Atoi(lit.Value)
+			if err != nil || n != want {
+				return false
+			}
+			if offsetName == "" {
+				offsetName = oid.Name
+				v, err := e.expr(oid)
+				if err != nil {
+					return false
+				}
+				offset = fmt.Sprintf("(%s as u64) / 3", v)
+			} else if oid.Name != offsetName {
+				return false
+			}
+		default:
+			return false
+		}
+		return true
+	}
+	for i := 0; i < lines; i++ {
+		opsI := ops[per*i : per*i+per]
+		k := 0
+		if per == 4 {
+			p, ok := ast.Unparen(opsI[0]).(*ast.Ident)
+			if !ok || p.Name != prefixName {
+				return "", "", "", "", 0, false
+			}
+			k = 1
+		}
+		numArg, ok := isItoa(opsI[k])
+		if !ok || !checkIdx(numArg, 3*i) {
+			return "", "", "", "", 0, false
+		}
+		lit, ok := ast.Unparen(opsI[k+1]).(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING || lit.Value != `":"` {
+			return "", "", "", "", 0, false
+		}
+		se, ok := ast.Unparen(opsI[k+2]).(*ast.SliceExpr)
+		if !ok || se.Slice3 || se.Max != nil || se.Low == nil || se.High == nil || !simpleStrBase(se.X) {
+			return "", "", "", "", 0, false
+		}
+		if t := e.info.TypeOf(se.X); t == nil || !e.isString(t) {
+			return "", "", "", "", 0, false
+		}
+		b, err := e.strExpr(se.X)
+		if err != nil {
+			return "", "", "", "", 0, false
+		}
+		if base == "" {
+			base = b
+		} else if b != base {
+			return "", "", "", "", 0, false
+		}
+		if !checkIdx(se.Low, 3*i+1) || !checkIdx(se.High, 3*i+2) {
+			return "", "", "", "", 0, false
+		}
+	}
+	if vec == "" || vec == prefixName {
+		return "", "", "", "", 0, false
+	}
+	prefix := `""`
+	if per == 4 {
+		p, err := e.strExpr(ops[0])
+		if err != nil {
+			return "", "", "", "", 0, false
+		}
+		prefix = p
+	}
+	return prefix, base, vec, offset, lines, true
+}
 
 // prefixSlicePairs reports whether ops alternate one string
 // ident (prefix) with slices of one string base whose bounds

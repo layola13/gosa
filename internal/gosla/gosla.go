@@ -66,6 +66,7 @@ type emitter struct {
 	needWriteSlicePairs   bool            // emit __gosla_write_slice_pairs loop helper (54889)
 	needWritePairsPrefix  bool            // emit __gosla_write_slice_pairs_prefix helper (56985)
 	needWriteSlicePairsAt bool            // emit __gosla_write_slice_pairs_at helper (57358)
+	needWriteNumPairs     bool            // emit __gosla_write_num_pairs helper (57880)
 	strVars               map[string]bool // locals currently holding Str values (vs native String)
 	strTargets            map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue          []string        // one entry per loop; range loops carry an increment
