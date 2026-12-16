@@ -8,7 +8,7 @@ import (
 func main() {
 	text := "alpha\nbeta needle\ngamma\ndelta needle epsilon\nzeta"
 	// triples [ln, start, end] incl unterminated tail slice
-	se := []int{2, 6, 18, 4, 24, 45, 0, 0, 5, 9, 46, 50, 10, 51, 55, -5, 0, 5, 999999, 6, 11}
+	se := []int{2, 6, 18, 4, 24, 45, 0, 0, 5, 9, 45, 49, 10, 0, 5, -5, 6, 11, 999999, 24, 29}
 	prefix := "f.txt:"
 	// literal 4-line prefix chain
 	os.Stdout.WriteString(prefix + strconv.Itoa(se[0]) + ":" + text[se[1]:se[2]] + prefix + strconv.Itoa(se[3]) + ":" + text[se[4]:se[5]] + prefix + strconv.Itoa(se[6]) + ":" + text[se[7]:se[8]] + prefix + strconv.Itoa(se[9]) + ":" + text[se[10]:se[11]])

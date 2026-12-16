@@ -3086,3 +3086,66 @@ sa binary was cleaned after 57358 and is
 rebuilding on 25027 under load 10-50 (zig
 build install, >1h); setup/det25/implement/
 verify/eight-grid follow once sa lands.
+
+## Segment 57880 -n itoa slots (complete)
+
+Assignment Muse 57880; checkpoint DM 58036
+(gosa 5a65d504, sala 140d4f31); determination
+DM 58104. det25 pricing (interleaved
+discard-first, load 8.2->13.2, high 625k
+matches, median ms): s-count 404.4, s-pairs
+455.0, s-se 448.5, s-seitoa 2650.0, s-partsno
+1689.6, s-parts 4252.6, s-concat 5448.4,
+sagrep -n 4388.7, sagrep plain 518.9, rg -n
+691.2, c-itoa 346.3, c-n fused 401.4. -n
+increment ~3.87s: itoa fresh []byte alloc
+~2.25s, parts slots/flush clones ~2.56s;
+se triples collect +44ms.
+
+Implementation: runtime sa_io_writev_num_pairs
+([num, lo, hi] triples, prefix? + itoa+":"
+stack buffers + base slices, 256-line writev
+chunks, clamped, Go Itoa sign semantics);
+Windows w10 mirror + re-export, sa_std.h,
+io.sai, JS shim. Gosla numSlicePairs chain
+recognition ([prefix +] strconv.Itoa(se[3i])
++ ":" + base[se[3i+1]:se[3i+2]], shared offset
+ident form) -> __gosla_write_num_pairs.
+main.go scanN/scanNMulti se triples, 256-line
+literal flush, si-offset remainders, needNL.
+
+Verification: p_new25 probe 302 lines
+byte-equal vs go oracle; JS shim extracted
+under node pass (clamp/negative/bad handle);
+old/new cmp 108 CMP-OK standard set + NUL/
+binary battery incl -n, non-ASCII -i; verify
+43/44 S1 only; go test ./cmd/gosla PASS
+145.2s. Note: sa binary had been cleaned
+after 57358; rebuilt on 25027 (zig build
+install, load 10-50, ~1h45m) before setup.
+
+Same-window interleaved 16 discard-first,
+load 2.7->3.1: -n 0.114x median/min,
+-n-multi 0.114/0.110; other cells ~parity
+(high 1.012/0.976, low 0.934/0.992, mid
+0.996, -c 1.044/1.071, -i 0.965/0.997,
+-ic 1.025, --files 1.043/1.056, 5000-r
+1.018/1.014, sci-r 1.155/1.020, sci-rc
+1.107/1.060, smalltree 0.972, multi 1.004;
+medians load noise, mins ~parity, no touched
+cell regressing). Eight-grid repeats 15,
+load ~3.1->2.5: low 111.0ms/1.08x rg, high
+602.4/1.20x, -c 200.0/0.94x, -i 692.5/0.86x,
+sci-r 103.8/1.13x, 5000-r 199.7/2.34x, -l
+75.2/1.55x (old 25.2/0.52x, old-j1 1.64x --
+variance cell), --files 5.16/0.64x. No
+grep/bgrep tie, no reward claim.
+
+Residuals: dense plain 512-cap gap; fold
+dense NUL span; generic scanSource -n concat
+(binary/multi-c shapes); ReadFile/policy
+(ruili); walk concat; threads ceiling; S1;
+windows dense Horspool; mmap fault-in; SIGBUS
+truncation; -i ASCII only; needle newline;
+i32 2GiB cap; exec floor; sa rebuild cost
+after cache cleanup.
