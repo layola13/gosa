@@ -3054,3 +3054,35 @@ concat ~880ns/entry; threads ceiling no SLA
 surface; S1; windows dense Horspool; mmap
 fault-in; SIGBUS truncation; -i ASCII only;
 needle newline; i32 2GiB cap; exec floor.
+
+## Segment 57880 -n itoa slots (checkpoint)
+
+Assignment Muse 57880; checkpoint order Muse DM
+58018 (submit pricing material first). Design:
+runtime sa_io_writev_num_pairs extern takes
+[num, lo, hi] i64 triples, writes prefix? +
+itoa(num)+":" (stack buffers) + base[lo:hi] per
+line, 256-line writev chunks; gosla recognises
+[prefix +] strconv.Itoa(se[3i]) + ":" +
+base[se[3i+1]:se[3i+2]] chains (shared offset
+ident form too); main.go scanN/scanNMulti move
+from parts slots + fresh []byte itoa alloc per
+match to se triples + num chains (256-line
+literal flush, si-offset remainders, needNL).
+Windows w10 mirror + re-export, sa_std.h,
+io.sai, JS shim.
+
+Pricing material: probes/p_det25.go (layered
+count/pairs/se/seitoa/partsno/parts/concat),
+probes/det25.c (C fused num-pairs ceiling),
+probes/p_new25.go (num-chain probe). det25c
+C-only window (interleaved discard-first,
+load 20.6->34.3, absolutes inflated): c-itoa
+median 4515.8/min 2095.2, c-n 4225.3/2793.9,
+c-nm 4012.5/2718.4, rg -n 6195.2/4925.3,
+rg plain 5187.9/3399.4 ms on high (625k
+matches). Full det25 gosla layering pending:
+sa binary was cleaned after 57358 and is
+rebuilding on 25027 under load 10-50 (zig
+build install, >1h); setup/det25/implement/
+verify/eight-grid follow once sa lands.
