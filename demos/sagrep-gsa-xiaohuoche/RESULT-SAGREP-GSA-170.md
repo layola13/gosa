@@ -2782,3 +2782,104 @@ needle-newline; i32 2GiB cap; periodic O(n*m);
 LastIndex/Repeat/IndexByte/Itoa unwired; make-cap/
 variadic append refused; fs-policy legacy-deny
 (ruili); by-value Vec deep copy.
+
+## Segment 56652 (2026-12-16): pair-filter index +
+memmem dense fallback
+
+Assignment Muse DM 56652 (user order: continue gsa
+grep chasing rg, price slowest cells), continued
+56776/56914 (memmem fallback verify/land/eight-grid).
+Determination DM 56684. Slowest cells entering:
+sci-r 3.13x rg, 5000-r 2.76x, -l 2.44x (56246
+eight-grid, load ~7.5).
+
+Pricing det22 (layered gosla probe + C floor,
+interleaved discard-first, mins signal, load
+1.4-3.0, periodic 65-95ms stalls): sci 'allocator'
+empty 2.3, collect 4.1, read 21.4, gather 20.2,
+stream1 22.2, streamc 80.6, gatherfull 85.4 ms;
+sagrep --files 4.0, -l 23.3, -c 68.5, -r 93.7,
+-n 180.1; rg -r -j8 12.5/-j1 18.4, grep -r 18.8;
+C floor openread 8.5, scanc memmem 10.1. Tree:
+collect 11.5, gather 128.2, stream1 125.9,
+streamc 185.0; C openread 82.0, scanc 57.8.
+Scan layer (stream1->streamc +58 sci/+59 tree)
+dominates when needle last byte is common ('r'):
+memchr candidate restarts + scalar eql per step,
+Horspool fallback scalar. Read/gather gap vs C
+(per-file policy gate, ruili surface) untouched.
+rg -j8 gap is parallelism, no SLA thread surface.
+Big-file: low memmem count 77.6 vs memchr-candidate
+26.3 (memmem alone regresses sparse), high dense
+memmem 93.9 vs current 91.3.
+
+Implementation iteration 1 (memmem dense fallback
+only): same-window sci-r 0.962x -- trigger-rate
+simulation over sci/src showed 181k memchr
+candidates/11.3k scan-loop Index calls (avg 16
+restarts/call), dense trigger firing on 14% of
+calls. Iteration 2 (landed): plain index primary
+is pairIndex -- 32B vector windows matching
+first+last byte at needle offset, eql verify,
+tail (<32+off) keeps memchr loop; dense
+pair-candidates (32 in 1024B) divert to
+denseFallback: libc memmem on linux/macos,
+Horspool elsewhere incl. windows w07 mirror
+(same pairIndex+denseFallback code, comptime
+Horspool). Fold path, JS shim, .sai, main.go
+unchanged. Periodic-adversarial plain Index
+O(n*m) closed on dense path by Two-Way memmem
+(linux/macos).
+
+Verification: p_new22 probe (dense common-last-
+byte, sparse, periodic a*100000+b, len 1/2/exact/
+over, empty, overlap, binary NUL, edge dense
+prefix, LastIndexByte, long repeated) byte-equal
+vs go run oracle. Old/new cmp byte-equal high/
+low/mid/-i/-ic/-c/-n/--files/5000-r/sci-r/sci-rc/
+smalltree/multi/-n-multi/files-flat/files-tree/
+-l/non-ASCII -i. Verify 43/44, S1 empty-argv
+only; go test ./cmd/gosla PASS (183.7s).
+
+Same-window interleaved 16 discard-first, load
+5.0->13.7 spikes 15, median ratios new/old: high
+0.933, low 0.966, mid 0.907, -c 0.998, -i 0.983,
+-ic 1.017, -n 0.999, --files 1.155, -l 1.246,
+5000-r 0.986, sci-r 0.955, sci-rc 0.777,
+smalltree 0.912, tree-c 1.248, multi 0.932,
+-n-multi 1.079. Focus recheck 21 rounds load
+5.1->3.4 (spike 21 mid-run): -l 0.898, tree-c
+0.841, --files 0.933, -n-multi 0.931, sci-r
+0.960, -ic 0.799, smalltree 0.821. No cell
+regressing >5% after recheck; suspicious cells
+were load artifacts. Eight-grid repeats 15, load
+8.3->2.8 spikes ~14, medians inflated, new/rg:
+low 191.2/1.68x, high 714.2/0.81x, high/-c
+293.1/0.75x, high/-i 896.9/0.75x, sci-r
+207.1/2.20x, 5000-r 305.6/1.64x, -l 105.6/1.27x,
+--files 6.9/0.51x. No grep/bgrep tie, no reward
+claim (load too high, absolutes inflated).
+
+Landed: sci main a792b763, gosa main c897c65d
+(unchanged), gosa branch sagrep-gsa-xiaohuoche
+(this commit), sala branch sagrep-gsa-xiaohuoche
+(this commit).
+
+Residuals: ReadFile/policy per-file overhead
+(ruili); gather-vs-stream retention; parts/print
+per match flat +90ms/50k; piece machinery/extern
+mixed writev; itoa extern ceiling, -n cost;
+retained-scratch panic; mmap fault-in ~23ms;
+SIGBUS truncation; scoped copy; NUL scan; scalar
+fold verify needle>32B/tail; Horspool fold skip
+scalar; walk getdents+sort+blob ~960ns/entry;
+path concat ~880ns/entry; exec floor; broken-
+symlink rc; file-sink fd split unbuilt;
+write_all ~0.94us; Println multi/Fprint float
+refused; stdin string(data) copy; S1; -i
+ASCII-only; needle-newline; i32 2GiB cap;
+threads ceiling no SLA surface; LastIndex/
+Repeat/IndexByte/Itoa unwired; make-cap/variadic
+append refused; fs-policy legacy-deny (ruili);
+by-value Vec deep copy; windows dense fallback
+Horspool (no memmem), fold index unchanged.
