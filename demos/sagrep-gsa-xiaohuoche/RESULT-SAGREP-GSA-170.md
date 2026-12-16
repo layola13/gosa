@@ -2468,3 +2468,108 @@ ASCII-only; needle-newline; i32 2GiB cap; periodic
 O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
 make-cap/variadic append refused; fs-policy
 legacy-deny (ruili); by-value Vec deep copy.
+
+## Segment 55661: sci-r/5000-r traversal, ReadFile fast path (2026-12-16)
+
+Assignment Muse 55661 (mixed writev accepted
+005875db), ack 55662, determination DM 55685, approved
+55689 route 1. Determination p_det19/det19c, per-mode
+functions so ReadFile->string(data) view fusion matches
+sagrep, interleaved 15 discard-first, load 3.81->1.81,
+median/min ms. smalltree (eight-grid 5000 cell, 100
+dirs x 50 files, 4.43MB): walknopath 43.9/7.9,
+readview 310/220, gather 301/218, gathernonul 301/192,
+fused 301/212, full 397/294; C cwalk 5.1/4.2, cread
+189/108, cscan 191/99; rg 187/90, rg-j1 303/217.
+small5000 (5000 flat, 8MB): walknopath 8.7/6.5,
+readview 308/294, gather 300/225, fused 356/228, full
+608/482; C cread 191/116; rg 256/112. sci (507 files,
+9.1MB): walknopath 4.6/3.8, readview 103/88, gather
+105/97, fused 118/98, full 202/122; C cwalk 3.0/2.2,
+cread 11.3/8.9, cscan 82.7/12.0; rg 88.9/14.9, rg-j1
+95.4/21.4. Startup empty-dir 3.7/2.6. Split: walk
+itself small; per-file ReadFile dominates (readview-
+walk ~266ms/5000 files smalltree, ~99ms/507 sci);
+gather/fused/deferred-NUL within noise (route 2 ~0,
+not built). strace: per file openat+statx+readv x2+
+close vs C openat+read x2+close; statx is the mmap
+threshold probe, plus registry register and
+sa_fs_read_buffer_len/data mutex queries and
+readToEndAlloc growth. Routes: (1) sci ReadFile fast
+path + view single-call extern, chosen; (2) main.go
+fused scan/deferred NUL ~0; (3) walk bulk extern
+ceiling ~5ms/5000, residual; (4) threads (rg j8/j1
+ceiling), no SLA surface, residual; (5) lower mmap
+threshold, fixed ~15us/file, rejected.
+
+Implementation: sci readWholeFileBuffer allow/audit
+reads first chunk (<=64KiB threadlocal scratch) before
+any stat; EOF inside chunk = exact-size dupe, no
+statx, no growth reallocs; full chunk stats and keeps
+mmap >=64KiB regular-file path (100MB cells
+unchanged), exact alloc for non-mmap regular, grow
+loop for non-regular, StreamTooLong over cap matching
+readToEndAlloc. New extern sa_fs_read_file_view(path,
+cap, &ptr, &len) i32: same policy gate/error codes/
+cap, borrowed view, buffer intentionally never freed
+(same lifetime as registry-owned view today), no
+registry slot or len/data round-trips; windows w05
+mirror, JS shim + shim_names, fs.sai + sa_std.h
+decls. Gosa emitter view fusion emits the single
+call, error arm restores empty-string header. Sci
+cold rebuild ~50min wall under load spikes to 84.
+
+Verification: p_new19 probe (empty/small/exact64k/
+over64k/big1m/missing/subdir, 50x reread loop, []
+byte path) stdout byte-equal vs go run oracle (only
+[sa-policy] stderr banner differs); JS shim under
+node ALL PASS (read/missing/cap). Old/new cmp
+byte-equal high/mid/-i/-ic/-c/-n/--files/5000-r/
+smalltree (625000/507/50000/1000 lines), non-ASCII
+-i. Verify 43/44, S1 empty-argv only (probe 25/26 +
+probe2 13/13 + check S1); go test ./cmd/gosla PASS
+(321.9s).
+
+Same-window interleaved 16 rounds discard-first,
+median ms, load 3.05->13.58: high 507.86->506.46
+(0.997x), mid 590.86->600.12 (1.016x), -c
+298.40->306.37 (1.027x), -i 611.82->604.88 (0.989x),
+-ic 322.74->386.34 (1.197x median, min 297.34->
+289.50), -n 5275.09->5500.06 (1.043x), --files
+9.78->8.08 (0.827x), 5000-r 698.71->600.63 (0.860x),
+sci-r 208.86->196.43 (0.940x), smalltree
+412.01->315.78 (0.766x), multi 4226.22->4297.78
+(1.017x), -n-multi 12709.62->12501.30 (0.984x).
+Focus 22 rounds load 10.14->19.11: -i 1.005x, -ic
+0.980x, sci-r 0.965x (min 186.57->111.49), smalltree
+0.937x (min 323.52->296.58), 5000-r 0.854x (min
+597.99->405.61), high 1.014x, -n 0.988x; no cell
+regressing >5% after recheck. Eight-grid repeats 15,
+load before 13.58 after 12.76 (absolutes inflated,
+old/new same bench): low new 304.178/1.39x rg (old
+302.792), high 1495.715/1.16x (old 1604.108), high/
+-c 490.054/0.72x (old 519.527), high/-i 1187.486/
+0.74x (old 895.271, load drift; focus -i parity),
+sci-r 278.081/2.98x (old 279.341; -j1 rows old
+286.772 -> new 219.056), 5000-r 301.173/1.54x (old
+316.496; -j1 400.194->309.512), -l 110.287/1.24x
+(old 128.068), --files 7.428/0.09x (old 9.265). No
+grep/bgrep tie, no reward claim (load too high for
+tie measurement).
+
+Residuals: walk bulk extern/dirfd ceiling ~5ms/5000;
+threads ceiling (rg j8 vs j1) no SLA surface; fused
+scan/deferred-NUL ~0 measured; piece machinery vs
+collection floor (extern mixed writev ceiling);
+[]byte itoa ~585ms/100MB (extern itoa ceiling);
+retained-scratch plugin panic registered; mmap
+fault-in ~23ms; SIGBUS truncation; scoped reads
+copy; NUL scan 12ms; ToLower scalar+alloc; walk
+~800ns/entry; Vec push+boxed DirEntry ~241ns/entry;
+exec floor ~1.74ms; broken-symlink rc; file-sink fd
+split unbuilt; write_all ~0.94us; Println multi-arg/
+Fprint float refused; stdin string(data) copy; S1;
+-i ASCII-only; needle-newline; i32 2GiB cap; periodic
+O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
+make-cap/variadic append refused; fs-policy
+legacy-deny (ruili); by-value Vec deep copy.
