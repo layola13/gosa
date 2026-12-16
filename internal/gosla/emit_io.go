@@ -892,19 +892,24 @@ func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName stri
 	if err != nil {
 		return err
 	}
-	res := e.tmp()
-	e.line("let %s: Result<u64, i32> = sa_fs_read_file(%s, %s, 1099511627776);", res, ptr, length)
 	e.bindVec(valName, "u8", define)
 	if rv != nil {
-		// View fusion: stash the buffer header for stringConv; the
-		// Vec stays empty (never read — scanReadViews proved it).
-		// On the Err arm the stash keeps the empty-string header,
-		// matching Go's string(nil) == "".
+		// View fusion (55661): one sa_fs_read_file_view call fills
+		// the stash header directly; the Vec stays empty (never
+		// read — scanReadViews proved it). On error the stash
+		// keeps the empty-string header, matching Go's
+		// string(nil) == "".
 		rv.ptrVar = e.tmp()
 		rv.lenVar = e.tmp()
 		e.line("let %s: u64 = STR_PTR(\"\") as u64;", rv.ptrVar)
 		e.line("let %s: u64 = 0;", rv.lenVar)
+		rc := e.tmp()
+		e.line("let %s: i32 = sa_fs_read_file_view(%s, %s, 1099511627776, &%s, &%s);", rc, ptr, length, rv.ptrVar, rv.lenVar)
+		e.line("if %s != 0 { %s = %s; %s = STR_PTR(\"\") as u64; %s = 0; };", rc, errTmp, rc, rv.ptrVar, rv.lenVar)
+		return nil
 	}
+	res := e.tmp()
+	e.line("let %s: Result<u64, i32> = sa_fs_read_file(%s, %s, 1099511627776);", res, ptr, length)
 	h := e.tmp()
 	e.line("match %s {", res)
 	e.ind++
@@ -914,12 +919,7 @@ func (e *emitter) emitReadFile(st *ast.AssignStmt, c *ast.CallExpr, valName stri
 	e.line("let %s: u64 = sa_fs_read_buffer_len(%s);", blen, h)
 	bptr := e.tmp()
 	e.line("let %s = sa_fs_read_buffer_data(%s);", bptr, h)
-	if rv != nil {
-		e.line("%s = %s;", rv.lenVar, blen)
-		e.line("%s = %s as u64;", rv.ptrVar, bptr)
-	} else {
-		e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", valName, valName, bptr, blen)
-	}
+	e.line("%s = sa_vec_u8_extend_packed(%s, %s as ptr, %s);", valName, valName, bptr, blen)
 	e.ind--
 	e.line("},")
 	et := e.tmp()
