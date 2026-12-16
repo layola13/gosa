@@ -2990,3 +2990,41 @@ retention; mmap fault-in; scalar fold verify;
 threads ceiling no SLA surface; S1; windows
 dense fallback Horspool; fold index unchanged;
 sa baked archive path stale-lib trap.
+
+## Segment 57358 fused-NUL (checkpoint)
+
+Assignment Muse DM 57358; determination DM 57453,
+fused route approved 57456. det24/det24b pricing
+(interleaved discard-first, load 6.5->13.8): low
+s-low median 324, rg 285, s-c-low 291, g-nul
+201, g-scan 286, C c-scan 212, c-both 292,
+c-fused 218, c-chunkb1/2/4/8 305/310/311/374 --
+chunked interleaving does not beat two
+traversals under load; true fused window compare
+is ~one traversal.
+
+Implementation: runtime sa_string_index_rel_nul
+packed i64 (rel+1 low, bit32 NUL in scanned
+region), pairIndex/find2Fold windows track NUL,
+dense fallback memchr closes gap, len-1 vector;
+sa_string_index_byte_range; sa_io_writev_pairs_at
+offset gather-write. Windows w07/w10 mirrors +
+re-exports, sa_std.h, string.sai/io.sai, JS
+shims. Gosla: strings.IndexByte wiring (slice
+bounds -> range extern), indexNulPacked helper
+idiom recognition -> packed extern (stub body),
+offset slice-pairs chains -> pairs_at. main.go
+scanPlain fused plain shape, se deferred to
+512-line cap then binary resolves + flush
+resumes (dense full-deferral priced worse:
+samewindow load 24->38 high 1.129x, -i 1.456x
+median; low 0.599x median / 0.543x min).
+
+Verification: p_new24 probe 147 lines byte-equal
+vs go oracle; JS shim extracted under node pass;
+old/new cmp byte-equal standard set + 107 CMP-OK
+incl 15 NUL/binary cases x plain/-i/-c/-n/-l/
+multi, non-ASCII -i. Verify 43/44 S1 only.
+go test ./cmd/gosla timed out 600s under load
+(rerun pending). Same-window + eight-grid final
+numbers pending checkpoint (Muse 57836).

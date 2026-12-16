@@ -371,7 +371,209 @@ func scanNMulti(text string, needle string, prefix string, flagI bool) int {
 	return count
 }
 
+// indexNulPacked is the fused index/NUL helper idiom
+// (57358): the Go body is the exact two-traversal semantics
+// (needle Index + NUL IndexByte over the scanned region);
+// the gosla emitter recognises this shape and lowers calls
+// to the runtime sa_string_index_rel_nul packed extern,
+// which tracks NUL bytes inside the needle scan windows.
+// Packed: rel+1 in the low bits (0 = absent), plus
+// 4294967296 when a NUL exists in [pos, match end) on a
+// hit or [pos, len(text)) on a miss.
+func indexNulPacked(text string, needle string, pos int, fold bool) int {
+	search := text
+	if fold {
+		search = strings.ToLower(text)
+	}
+	rel := strings.Index(search[pos:], needle)
+	end := len(search)
+	if rel >= 0 {
+		end = pos + rel + len(needle)
+	}
+	packed := rel + 1
+	if strings.IndexByte(search[pos:end], 0) >= 0 {
+		packed = packed + 4294967296
+	}
+	return packed
+}
+
+// scanPlain is the single-source no -n shape (57358 fused
+// NUL): det24 priced low as two full traversals (caller
+// binary precheck + needle scan) and chunked interleaving
+// no better under load, so the binary check rides the
+// needle scan windows via indexNulPacked and the caller no
+// longer precomputes binary for this shape. se pairs are
+// retained until binary is resolved (a NUL anywhere plus a
+// match suppresses all line output); past one 512-line
+// flush batch the remaining NUL check completes immediately
+// and flushing resumes -- dense shapes priced worse with
+// full deferral (gap IndexByte per match + se retention,
+// samewindow high 1.13x / -i 1.46x median at load 24->38),
+// while sparse low (125 matches) never reaches the cap and
+// keeps the single fused traversal (0.60x median). The matched-line gap
+// past the needle end is the only region the fused scan
+// does not cover, checked per line until resolved. Binary
+// with a match returns the negated count at once; a NUL
+// found only in the final miss scan still suppresses.
+func scanPlain(text string, needle string, flagI bool) int {
+	count := 0
+	se := []int{}
+	pos := 0
+	bin := false
+	resolved := false
+	needNL := false
+	for {
+		packed := indexNulPacked(text, needle, pos, flagI)
+		if packed >= 4294967296 {
+			bin = true
+			packed = packed - 4294967296
+		}
+		rel := packed - 1
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		if bin {
+			return -count
+		}
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		if !resolved {
+			gap := m + len(needle)
+			if strings.IndexByte(text[gap:end], 0) >= 0 {
+				return -count
+			}
+		}
+		if end < len(text) {
+			se = append(se, start)
+			se = append(se, end+1)
+		} else {
+			se = append(se, start)
+			se = append(se, end)
+			needNL = true
+		}
+		if resolved {
+			if len(se) == 512 {
+					si := 0
+					for si+128 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+						si = si + 128
+					}
+					for si+64 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+						si = si + 64
+					}
+					for si+32 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+						si = si + 32
+					}
+					for si+16 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+						si = si + 16
+					}
+					for si+8 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+						si = si + 8
+					}
+					for si+4 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+						si = si + 4
+					}
+					for si+2 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+						si = si + 2
+					}
+				se = se[:0]
+			}
+		} else if len(se) >= 1024 && nl >= 0 {
+			rest := end + 1
+			if strings.IndexByte(text[rest:], 0) >= 0 {
+				return -count
+			}
+			resolved = true
+				si := 0
+				for si+128 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+					si = si + 128
+				}
+				for si+64 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+					si = si + 64
+				}
+				for si+32 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+					si = si + 32
+				}
+				for si+16 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+					si = si + 16
+				}
+				for si+8 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+					si = si + 8
+				}
+				for si+4 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+					si = si + 4
+				}
+				for si+2 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+					si = si + 2
+				}
+			se = se[:0]
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	if bin && count > 0 {
+		return -count
+	}
+	si := 0
+	for si+128 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+		si = si + 128
+	}
+	for si+64 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+		si = si + 64
+	}
+	for si+32 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+		si = si + 32
+	}
+	for si+16 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+		si = si + 16
+	}
+	for si+8 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+		si = si + 8
+	}
+	for si+4 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+		si = si + 4
+	}
+	for si+2 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+		si = si + 2
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
+	}
+	return count
+}
+
 func scanSource(text string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool, flagI bool) int {
+	if !flagC && !flagL && !multi && !flagN {
+		return scanPlain(text, needle, flagI)
+	}
 	if !flagC && !flagL && !binary {
 		if flagN && multi {
 			return scanNMulti(text, needle, nameLines+":", flagI)
@@ -588,7 +790,10 @@ func main() {
 		}
 	}
 	nulNeedle := string([]byte{0})
-	needBinary := !flagC && !flagL
+	// 57358: the plain shape (single source, no -n) resolves
+	// binary inside its fused scan; other shapes keep the
+	// caller precheck.
+	needBinary := !flagC && !flagL && (flagN || flagR || len(fileIdxs) > 1)
 	// Gather sources first so the scan exists once. names[k] is the
 	// display name ("" for implicit stdin), texts[k] the content.
 	names := []string{}
