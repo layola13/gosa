@@ -2573,3 +2573,102 @@ Fprint float refused; stdin string(data) copy; S1;
 O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
 make-cap/variadic append refused; fs-policy
 legacy-deny (ruili); by-value Vec deep copy.
+
+## Segment 55870: gsa -i scalar fold, vector fold (2026-12-16)
+
+Assignment Muse 55870 (55661 accepted sci 0bb04dba gosa
+569ef8c2), ack 55872, determination DM 56099, numbers DM
+56161. -i already fold-index (lowerView, no materialised
+copy); scalar costs were dual-memchr candidate location,
+per-byte dual-fold verify, Horspool fold, len-1 fold loop,
+ToLower scalar materialisation. Determination p_det20/
+det20c interleaved 16 discard-first, load 12.76->9.52,
+median/min ms, 100MB (C bench includes ~480-500ms corpus
+gen floor; deltas/min are signal): high C plain 803/590,
+cur fold 1002/581, vec-find+scalar-verify 996/588,
+vec-find+SWAR-verify 801/505, vec-find+vec-verify
+701/499, SWAR-find 815/589, Horspool fold 903/609; gosla
+probe plain 306/203, fold 414/201, fold-nohit 374/195 vs
+plain-nohit 280/117; nohit C plain 779/480, cur 895/526,
+vec-find 701/502; common-last-byte allocator cur
+1201/904, vec-find 1225/907, Horspool 1097/785 (fallback
+shape stays Horspool, trigger kept); len-1 fold scalar
+1803/1291, vec 910/512; ToLower C scalar 1997/1310, vec
+1481/890, gosla tolower 1301/903. Key finding: upper-case
+hay (NEEDLE-XYZ hits, lower last byte 'z' absent) makes
+dual-memchr window quadratic -- every candidate rescans
+to end of hay for the missing case. Box cur 1MB 0.39s /
+2MB 2.49s / 4MB 10.91s; local 1/2/4/8MB =
+0.071/0.276/1.087/4.270s (4x per doubling); vec dual-byte
+single pass 100MB 0.28s local. Eight-grid -i shape
+(lower hay) never triggers it; upper corpora are
+catastrophic.
+
+Implementation: sci string.zig + windows w07 mirror,
+JS shim semantics unchanged (not touched), no emitter or
+main.go change. Single-pass dual-byte vector32 candidate
+search (@Vector(32,u8) eq either case, scalar tail, never
+reads past hay.len) replaces dual memchr in
+memchrIndexFold; Horspool fallback trigger (32 candidates
+in 1024B) kept. Vector fold verify (needle <=32B
+pre-folded to padded stack copy once per call, full 32B
+hay window required so mmap tail is never overread;
+otherwise scalar dual-fold) in memchr and Horspool fold
+paths. Len-1 fold uses dual-byte vector search.
+sa_string_to_lower_ascii/to_upper_ascii vector32 loop +
+scalar tail. ASCII-only fold semantics unchanged
+(non-ASCII exact).
+
+Verification: p_new20 probe (upper/lower/mixed/nohit/
+len1 upper/lower/punct/exact32/over32/long40/tail/head/
+overlap/common-r/non-ASCII/digits/empty/short/ToLower)
+stdout byte-equal vs go run oracle. Old/new cmp
+byte-equal high/mid/-i/-ic/-c/-n/--files/5000-r/sci-r/
+smalltree/multi/-n-multi/upper-1mb/non-ASCII -i. Verify
+43/44, S1 empty-argv only; go test ./cmd/gosla PASS
+(571s).
+
+Upper elimination (sagrep -i -c needle-xyz, upper
+corpus): old 1MB 1520ms / 2MB 4681ms / 4MB 19319ms
+(quadratic, 100MB unmeasurable); new 1MB 6.7ms / 2MB
+8.0ms / 4MB 105ms (load), 100MB interleaved 16
+discard-first median 574/min 401ms count 625000, rg
+-i -c upper median 913/min 520ms; new upper -i full
+output median 2509/min 1422ms. Same-window interleaved
+16, load 5.86->7.18, median ratios new/old: high 0.897,
+mid 0.695, -c 1.017, -i 0.856, -ic 0.982, -n 0.911,
+--files 0.965, 5000-r 0.893, sci-r 1.302 median (min
+107 vs 120), smalltree 0.979, multi 0.967, -n-multi
+0.960. Focus 22 rounds load 19.17->7.93: sci-r 0.783,
+-i 0.872, -ic 1.007, -c 1.010, high 1.308 median under
+falling load; reverse-order recheck load 8.31->9.75:
+new-high 664/415 vs old 790/493 (0.841), new-ic 455/298
+vs old 544/306 (0.836). No cell regressing >5% after
+recheck; untouched-path medians are load noise.
+Eight-grid repeats 15, load 8.61->20.79 (absolutes
+inflated): low new 290.350/1.46x rg (old 291.152), high
+1019.450/0.74x (old 997.341), high/-c 600.523/0.85x
+(old 677.764), high/-i 1911.534/0.80x (old 2102.011;
+-j1 2115.035 vs old 3097.096), sci-r 598.598/1.91x (old
+593.523; -j1 492.306 vs 597.947), 5000-r 585.005/2.02x
+(old 514.963, load; new -j1 timeout under load), -l
+206.123/1.69x (old 191.474), --files 12.971/0.13x (old
+75.729). No grep/bgrep tie, no reward claim (load too
+high for tie measurement).
+
+Residuals: fold verify scalar for needle >32B or <32B
+hay tail window; Horspool fold skip step scalar;
+walk bulk extern/dirfd ceiling ~5ms/5000; threads
+ceiling no SLA surface; piece machinery vs collection
+floor (extern mixed writev ceiling); []byte itoa
+~585ms/100MB (extern itoa ceiling); retained-scratch
+plugin panic registered; mmap fault-in ~23ms; SIGBUS
+truncation; scoped reads copy; NUL scan 12ms; walk
+~800ns/entry; Vec push+boxed DirEntry ~241ns/entry;
+exec floor ~1.74ms; broken-symlink rc; file-sink fd
+split unbuilt; write_all ~0.94us; Println multi-arg/
+Fprint float refused; stdin string(data) copy; S1; -i
+ASCII-only; needle-newline; i32 2GiB cap; periodic
+O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
+make-cap/variadic append refused; fs-policy
+legacy-deny (ruili); by-value Vec deep copy.
