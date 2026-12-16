@@ -659,9 +659,8 @@ func main() {
 				subdirs := []string{}
 				ei := 0
 				for ei < len(entries) {
-					path := prefix + entries[ei].Name()
 					if entries[ei].IsDir() {
-						subdirs = append(subdirs, path)
+						subdirs = append(subdirs, prefix+entries[ei].Name())
 					} else if flagFiles {
 						// List regular files only, by DirEntry
 						// kind: symlinks (incl. dir/broken),
@@ -672,9 +671,14 @@ func main() {
 						// every file in full (52243: 71% of
 						// the --files cell).
 						if entries[ei].Type().IsRegular() {
-							fparts = append(fparts, path+"\n")
+							// One flattened 3-chain concat
+							// (56246): path+"\n" paid a
+							// second str_concat per entry
+							// (~712ns, det21).
+							fparts = append(fparts, prefix+entries[ei].Name()+"\n")
 						}
 					} else {
+						path := prefix + entries[ei].Name()
 						data, ferr := os.ReadFile(path)
 						if ferr == nil {
 							names = append(names, path)

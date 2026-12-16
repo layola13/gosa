@@ -2672,3 +2672,113 @@ ASCII-only; needle-newline; i32 2GiB cap; periodic
 O(n*m); LastIndex/Repeat/IndexByte/Itoa unwired;
 make-cap/variadic append refused; fs-policy
 legacy-deny (ruili); by-value Vec deep copy.
+
+## Segment 56246: walk bulk extern (2026-12-16)
+
+Assignment Muse 56244/56246: walk bulk extern ceiling
+pricing + fix, sci-r/5000-r slowest cells, pricing
+first. Determination DM 56362. Baselines sci main
+bf35215d, gosa main 569ef8c2, gosa branch 34d42cb1,
+sala branch e1489f87 (all re-verified via GitHub).
+
+Pricing (det21 layered probe + C openat/getdents64
+floor, interleaved rounds discard-first; box load
+3.9-24, periodic 80-95ms stalls pollute medians, mins
+used): flat5000 (5000 entries one dir) min ms empty
+2.10, ReadDir 6.91, names 8.38, kind 8.44, path
+12.84, collect 13.58, files-no-print 17.14, sagrep
+--files 11.93, rg --files -j1 8.44; C raw 2.99, blob
+3.13, sort 3.93, 256K getdents buffer 4.52 (no
+benefit, rejected). Per entry: runtime getdents+sort+
+blob ~960ns, entry transfer (one extern + registry
+mutex + boxed Vec push) ~600ns, Name/IsDir ~294ns,
+path concat ~880ns, append ~148ns, --files second
+concat path+"\n" ~712ns. smalltree (100x50) min ms
+names 8.03, collect 15.47, files 17.23, C sort 3.93,
+sagrep --files 16.27, rg -j1 11.51. sci/src (591
+entries) collect 4.86, sagrep --files 4.52, C sort
+2.08, rg -j1 10.56. -r layers flat5000 min ms collect
+13.6, ReadFile total 216.8, probe-shape string(data)
+411.2 (main.go shape already view-fused, does not pay
+it), sagrep -r -c 302.4, rg -c -j1 496.6, C open/read
+108.8; ReadFile ~22us/file over C floor (openat +
+2xreadv + close; EOF read cannot skip on short read,
+pipe/FIFO semantics; per-file policy gate is ruili
+surface, untouched). Honest scope: walk is ~5% of
+5000-r/sci-r; ReadFile, scan/print and rg parallelism
+dominate -r. Rejected: 256K buffer, per-entry statx
+(~18us/entry, d_type suffices), EOF-read skip, policy
+gate, threads (no SLA surface).
+
+Implementation: new runtime extern
+sa_fs_dir_entries_bulk(handle, dst, cap) -> u64 (sci
+fs.zig + windows w05 mirror + fs.sai + sa_std.h +
+sa_std.zig re-export; JS shim has no dir_entries
+surface, untouched). One registry lock fills Vec slots
+with boxed __gosla_dir_entry images {name: Str handle
+@0, is_dir @8, kind i64 @16} + boxed Str {ptr,len}
+borrowing snapshot blob. Records are individual
+std.c.malloc allocations: Vec drop frees each box via
+std.c.free, so arena-interior pointers corrupt the
+heap on the second ReadDir (found by probe, three
+layout iterations: inline records, arena, smp alloc).
+Emitter: ReadDir bulk fill via value-threaded helper
+__gosla_dir_entries_fill (inline match-arm fill traps
+PhiStateConflict 1015); eval_order_test expectations
+updated. main.go --files flattened
+prefix+entries[ei].Name()+"\n" concat3, path computed
+only in branches needing it.
+
+Verification: p_new21 probe (sort-boundary names,
+symlink file/dir/broken, FIFO, empty/missing/file
+dirs, reassignment, flat5000) stdout byte-equal vs go
+run oracle. Old/new cmp byte-equal high/mid/-i/-ic/-c/
+-n/--files/5000-r/sci-r/smalltree/multi/-n-multi/
+files-flat/files-tree/-l (356 lines)/non-ASCII -i.
+Verify 43/44, S1 empty-argv only; go test
+./cmd/gosla PASS (65s, after eval_order expectation
+fix).
+
+Same-window interleaved 16 discard-first, load
+5.58->7.46, median ratios new/old: high 1.026, mid
+1.041, -c 0.964, -i 0.967, -ic 0.953, -n 0.959,
+--files 0.976, files-flat 0.780, files-tree 0.846,
+-l 1.025, 5000-r 0.968, sci-r 0.875, smalltree 0.957,
+multi 1.004, -n-multi 1.001. Recheck focus 21 rounds
+load 3.78->3.66: sci-r 0.992, 5000-r 1.015, -l 0.981,
+files-flat 0.993, files-tree 0.925, smalltree 0.983.
+No cell regressing >5% after recheck; -r gain is
+small (walk ~5% of cell, as priced), --files tree
+gain is the real one. Eight-grid repeats 15, load
+7.46->7.65: low new 62.453/1.31x rg (old 62.318),
+high 181.375/1.05x (old 190.263), high/-c 79.432/
+0.91x (old 85.276), high/-i 181.318/0.72x (old
+192.715), sci-r 52.448/3.13x (old 49.890; -j1 52.868
+vs 54.314), 5000-r 99.656/2.76x (old 86.374; -j1
+85.469 vs 89.235), -l 29.579/2.44x (old 28.934),
+--files 5.095/0.56x (old 6.083, rg -j1 5.473).
+Eight-grid sci-r/5000-r medians contradict same-window
++ recheck (load drift inside bench); interleaved
+ratios are the signal. No grep/bgrep tie, no reward
+claim.
+
+Landed: sci main 0c87be05, gosa main c897c65d, gosa
+branch sagrep-gsa-xiaohuoche (this commit), sala branch sagrep-gsa-xiaohuoche (this commit).
+
+Residuals: ReadFile ~22us/file over C floor (policy
+gate per file, ruili surface; EOF read semantics);
+walk runtime getdents+sort+blob ~960ns/entry vs C
+sort floor ~790ns/entry flat5000 (sort in extern
+already; blob/name copies remain); path concat
+~880ns/entry in -r walk; threads ceiling no SLA
+surface; piece machinery vs collection floor; []byte
+itoa extern ceiling; retained-scratch plugin panic
+registered; mmap fault-in ~23ms; SIGBUS truncation;
+scoped reads copy; NUL scan 12ms; exec floor ~1.74ms;
+broken-symlink rc; file-sink fd split unbuilt;
+write_all ~0.94us; Println multi-arg/Fprint float
+refused; stdin string(data) copy; S1; -i ASCII-only;
+needle-newline; i32 2GiB cap; periodic O(n*m);
+LastIndex/Repeat/IndexByte/Itoa unwired; make-cap/
+variadic append refused; fs-policy legacy-deny
+(ruili); by-value Vec deep copy.
