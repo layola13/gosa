@@ -39,6 +39,7 @@ type emitter struct {
 	useVecPacked          bool            // bulk Vec<u8> append used: emit sa_std/vec_packed.sla import (scan-opt 49743)
 	needDirEntry          bool            // synthesised __gosla_dir_entry struct used (ReadDir unlock)
 	needDirEntryType      bool            // emit __gosla_dir_entry_type (DirEntry.Type, 52243)
+	needDirEntryFill      bool            // emit __gosla_dir_entries_fill (ReadDir bulk fill, 56246)
 	needFileInfo          bool            // synthesised __gosla_file_info struct used (Stat unlock)
 	errVars               map[string]bool // locals holding a lowered (T, error) code (0 == nil)
 	inMain                bool            // current function is main (os.Exit lowers to return)

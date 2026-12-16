@@ -1067,10 +1067,12 @@ func (e *emitter) emitAtoi(st *ast.AssignStmt, c *ast.CallExpr, valName, errName
 }
 
 // emitReadDir lowers `entries, err := os.ReadDir(path)`:
-// sa_fs_read_dir_entries -> Result<u64, i32>; each entry is read with
-// the fused sa_fs_dir_entries_entry extern (muse 53636) and its name
-// Str borrows the snapshot name blob, kind maps 1=file 2=dir
-// 3=symlink 255=other. The entries handle is deliberately not freed:
+// sa_fs_read_dir_entries -> Result<u64, i32>; the whole Vec is
+// reserved and filled by one sa_fs_dir_entries_bulk extern
+// (muse 56246, replacing the per-entry sa_fs_dir_entries_entry
+// loop from 53636) writing 32-byte __gosla_dir_entry records
+// whose name Str borrows the snapshot name blob, kind maps
+// 1=file 2=dir 3=symlink 255=other. The entries handle is deliberately not freed:
 // the borrowed names must outlive the loop, and the old lowering
 // leaked one registered buffer per name instead, so keeping one
 // handle+blob per ReadDir call is strictly less. The runtime
@@ -1099,24 +1101,11 @@ func (e *emitter) emitReadDir(st *ast.AssignStmt, c *ast.CallExpr, valName, errN
 	e.ind++
 	e.line("Ok(%s) => {", h)
 	e.ind++
-	n := e.tmp()
-	e.line("let %s: u64 = sa_fs_dir_entries_len(%s);", n, h)
-	i := e.tmp()
-	e.line("let %s: u64 = 0;", i)
-	e.line("while %s < %s {", i, n)
-	e.ind++
-	np := e.tmp()
-	e.line("let %s: u64 = 0;", np)
-	nl := e.tmp()
-	e.line("let %s: u64 = 0;", nl)
-	kind := e.tmp()
-	e.line("let %s: u32 = 0;", kind)
-	rc := e.tmp()
-	e.line("let %s: i32 = sa_fs_dir_entries_entry(%s, %s, &%s, &%s, &%s);", rc, h, i, np, nl, kind)
-	e.line("%s.push(__gosla_dir_entry { name: Str { ptr: %s, len: %s }, is_dir: %s == 2, kind: %s as i64 });", valName, np, nl, kind, kind)
-	e.line("%s = %s + 1;", i, i)
-	e.ind--
-	e.line("}")
+	// Bulk fill (56246) inside a helper: inline reserve/
+	// set-len in the Ok arm trips PhiStateConflict 1015
+	// against the Err arm's Vec state.
+	e.needDirEntryFill = true
+	e.line("%s = __gosla_dir_entries_fill(%s, %s);", valName, h, valName)
 	e.ind--
 	e.line("},")
 	et := e.tmp()
@@ -1769,6 +1758,11 @@ func (e *emitter) emitHelpers() {
 	if e.needDirEntryType {
 		e.sb.WriteString(helperDirEntryType)
 	}
+	if e.needDirEntryFill {
+		e.useVec = true
+		e.useVecPacked = true
+		e.sb.WriteString(helperDirEntriesFill)
+	}
 	if e.needStrToLower {
 		e.useStr = true
 		e.useStringSai = true
@@ -2349,6 +2343,22 @@ func (e *emitter) checkHelperNameCollisions() error {
 	}
 	return nil
 }
+
+// ReadDir bulk fill (56246): reserve the entries Vec
+// (8-byte boxed-handle slots) and let
+// sa_fs_dir_entries_bulk write the slot pointers in one
+// extern call. Value-threaded so both match arms in
+// emitReadDir assign the same variable shape.
+const helperDirEntriesFill = `
+fn __gosla_dir_entries_fill(h: u64, v: Vec<__gosla_dir_entry>) -> Vec<__gosla_dir_entry> {
+    let n: u64 = sa_fs_dir_entries_len(h);
+    VEC_RESERVE_GROW(v, n, 8);
+    VEC_SET_LEN(v, n);
+    let dst: ptr = VEC_AS_PTR(v);
+    let written: u64 = sa_fs_dir_entries_bulk(h, dst, n);
+    return v;
+}
+`
 
 // DirEntry.Type (52243): runtime kind (1=file 2=dir 3=symlink
 // 255=other) to Go FileMode type bits.
