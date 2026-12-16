@@ -52,6 +52,9 @@ type emitter struct {
 	needStrToLower        bool            // emit __gosla_str_to_lower
 	needStrIndexMaybeFold bool            // emit __gosla_str_index_maybe_fold (52059)
 	needStrLastByte       bool            // emit __gosla_str_last_byte (53159)
+	needStrIndexByteRange bool            // emit __gosla_str_index_byte_range (57358)
+	needIndexNul          bool            // emit __gosla_index_nul (57358)
+	fusedIndexNul         map[*types.Func]bool // index/NUL helper idiom decls (57358)
 	useOption             bool            // import sa_std/core/option.sa (Vec pop Option macro, 53159)
 	needBytesContains     bool            // emit __gosla_bytes_contains
 	needBytesIndexByte    bool            // emit __gosla_bytes_index_byte
@@ -62,6 +65,7 @@ type emitter struct {
 	needWriteSliceConcat  map[int]bool    // emit __gosla_write_slice_concatN for WriteString slice chains (53794)
 	needWriteSlicePairs   bool            // emit __gosla_write_slice_pairs loop helper (54889)
 	needWritePairsPrefix  bool            // emit __gosla_write_slice_pairs_prefix helper (56985)
+	needWriteSlicePairsAt bool            // emit __gosla_write_slice_pairs_at helper (57358)
 	strVars               map[string]bool // locals currently holding Str values (vs native String)
 	strTargets            map[string]bool // locals that must hold Str from their first binding (pre-scan)
 	loopContinue          []string        // one entry per loop; range loops carry an increment
@@ -128,6 +132,12 @@ func Transpile(path string) (string, error) {
 			if fn, ok := info.Defs[decl.Name].(*types.Func); ok {
 				e.funcDecls[fn] = decl
 			}
+		}
+	}
+	e.fusedIndexNul = map[*types.Func]bool{}
+	for fn, decl := range e.funcDecls {
+		if e.isFusedIndexNulDecl(decl) {
+			e.fusedIndexNul[fn] = true
 		}
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -617,6 +627,26 @@ func (e *emitter) funcDecl(fn *ast.FuncDecl) error {
 		return e.refuse(fn.Pos(), "methods not yet supported")
 	}
 	name := fn.Name.Name
+	if obj, ok := e.info.Defs[fn.Name].(*types.Func); ok && e.fusedIndexNul[obj] {
+		var params []string
+		var args []string
+		for _, field := range fn.Type.Params.List {
+			pt, _ := e.slaType(e.info.TypeOf(field.Type))
+			for _, n := range field.Names {
+				params = append(params, n.Name+": "+pt)
+				args = append(args, n.Name)
+			}
+		}
+		e.useStringSai = true
+		e.needIndexNul = true
+		e.line("fn %s(%s) -> i64 {", name, strings.Join(params, ", "))
+		e.ind++
+		e.line("return __gosla_index_nul(%s);", strings.Join(args, ", "))
+		e.ind--
+		e.line("}")
+		e.sb.WriteString("\n")
+		return nil
+	}
 	// Str bookkeeping is per-function: fresh maps each time, so a Str local
 	// in one function never leaks into the next.
 	e.strVars = map[string]bool{}

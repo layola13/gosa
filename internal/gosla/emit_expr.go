@@ -822,6 +822,32 @@ func (e *emitter) call(c *ast.CallExpr) (string, error) {
 	if !ok {
 		return "", e.refuse(c.Pos(), "unsupported call target %T", c.Fun)
 	}
+	// Fused index/NUL idiom (57358): recognised helper decls
+	// lower to the packed runtime extern directly.
+	if fn, ok := e.info.Uses[id].(*types.Func); ok && e.fusedIndexNul[fn] && len(c.Args) == 4 {
+		a, err := e.strExpr(c.Args[0])
+		if err != nil {
+			return "", err
+		}
+		b, err := e.strExpr(c.Args[1])
+		if err != nil {
+			return "", err
+		}
+		pos, err := e.expr(c.Args[2])
+		if err != nil {
+			return "", err
+		}
+		fold, err := e.expr(c.Args[3])
+		if err != nil {
+			return "", err
+		}
+		e.useStringSai = true
+		if e.pureExpr(c.Args[0]) && e.pureExpr(c.Args[1]) {
+			return fmt.Sprintf("sa_string_index_rel_nul(STR_PTR(%s), STR_LEN(%s), STR_PTR(%s), STR_LEN(%s), %s as u64, %s)", a, a, b, b, pos, fold), nil
+		}
+		e.needIndexNul = true
+		return fmt.Sprintf("__gosla_index_nul(%s, %s, %s, %s)", a, b, pos, fold), nil
+	}
 	switch id.Name {
 	case "len":
 		if len(c.Args) != 1 {

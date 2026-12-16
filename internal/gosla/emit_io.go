@@ -351,6 +351,74 @@ func (e *emitter) callIOSelector(c *ast.CallExpr, pkg, name string) (string, boo
 		}
 		e.needStrLastByte = true
 		return fmt.Sprintf("__gosla_str_last_byte(%s, str_len(%s) as i64, %s)", a, a, cv), true, nil
+	case "strings.IndexByte":
+		if len(c.Args) != 2 {
+			return "", true, e.refuse(c.Pos(), "strings.IndexByte needs 2 args")
+		}
+		// Fused-NUL segment (Muse 57358): strings.IndexByte was
+		// a listed residual (LastIndexByte wired 53159, plain
+		// IndexByte not). Slice bounds pass through as the
+		// range extern's from/to instead of materialising
+		// str_slice; bounds are assumed valid slice bounds as
+		// Go requires (the extern clamps where Go would panic).
+		// Pure hay inlines the extern; non-pure hay keeps a
+		// helper so it evaluates once.
+		cv, err := e.expr(c.Args[1])
+		if err != nil {
+			return "", true, err
+		}
+		base := c.Args[0]
+		from := "0"
+		to := ""
+		if se, ok := c.Args[0].(*ast.SliceExpr); ok && !se.Slice3 {
+			loOK := se.Low == nil
+			hiOK := se.High == nil
+			if se.Low != nil {
+				switch se.Low.(type) {
+				case *ast.Ident, *ast.BasicLit:
+					loOK = true
+				}
+			}
+			if se.High != nil {
+				switch se.High.(type) {
+				case *ast.Ident, *ast.BasicLit:
+					hiOK = true
+				}
+			}
+			if loOK && hiOK {
+				base = se.X
+				if se.Low != nil {
+					from, err = e.expr(se.Low)
+					if err != nil {
+						return "", true, err
+					}
+				}
+				if se.High != nil {
+					to, err = e.expr(se.High)
+					if err != nil {
+						return "", true, err
+					}
+				}
+			}
+		}
+		a, err := e.strExpr(base)
+		if err != nil {
+			return "", true, err
+		}
+		e.useStringSai = true
+		if e.pureExpr(base) {
+			toText := "STR_LEN(" + a + ")"
+			if to != "" {
+				toText = to + " as u64"
+			}
+			return fmt.Sprintf("(sa_string_index_byte_range(STR_PTR(%s), STR_LEN(%s), %s as u64, %s, %s as u64) as i64)", a, a, from, toText, cv), true, nil
+		}
+		e.needStrIndexByteRange = true
+		toText := "str_len(" + a + ") as i64"
+		if to != "" {
+			toText = to
+		}
+		return fmt.Sprintf("__gosla_str_index_byte_range(%s, %s, %s, %s)", a, from, toText, cv), true, nil
 	case "strings.ToLower":
 		if len(c.Args) != 1 {
 			return "", true, e.refuse(c.Pos(), "strings.ToLower needs 1 arg")
@@ -1568,6 +1636,14 @@ func (e *emitter) callValueMethod(c *ast.CallExpr, sel *ast.SelectorExpr) (strin
 					e.line("let %s: i32 = __gosla_write_slice_pairs_prefix(%s, %s, %s, &%s, %s, %d);", rc, handle, prefix, base, vec, offset, count)
 					return "", true, nil
 				}
+				if base, _, ok := e.sliceChainBounds(ops); ok {
+					if vec, offset, ok := e.slicePairsVecOffset(ops); ok && offset != "" {
+						e.needWriteSlicePairsAt = true
+						rc := e.tmp()
+						e.line("let %s: i32 = __gosla_write_slice_pairs_at(%s, %s, &%s, %s, %d);", rc, handle, base, vec, offset, len(ops))
+						return "", true, nil
+					}
+				}
 				if len(ops) > 64 {
 					if base, _, ok := e.sliceChainBounds(ops); ok {
 						if vec, ok := slicePairsVec(ops); ok {
@@ -1759,6 +1835,14 @@ func (e *emitter) emitHelpers() {
 		e.useStr = true
 		e.sb.WriteString(helperStrLastByte)
 	}
+	if e.needStrIndexByteRange {
+		e.useStr = true
+		e.sb.WriteString(helperStrIndexByteRange)
+	}
+	if e.needIndexNul {
+		e.useStr = true
+		e.sb.WriteString(helperIndexNul)
+	}
 	if e.needStrFromBytes {
 		e.useStr = true
 		e.useVec = true
@@ -1826,6 +1910,10 @@ func (e *emitter) emitHelpers() {
 		e.useStr = true
 		e.useIo = true
 		e.sb.WriteString(helperWriteSlicePairs)
+	}
+	if e.needWriteSlicePairsAt {
+		e.useStr = true
+		e.sb.WriteString(helperWriteSlicePairsAt)
 	}
 	if e.needWritePairsPrefix {
 		e.useStr = true
@@ -1910,6 +1998,93 @@ func writeSliceConcatHelper(n int) string {
 	return b.String()
 }
 
+// slicePairsVecOffset is slicePairsVec with one shared offset
+// ident on every bound: base[se[si]:se[si+1]] +
+// base[se[si+2]:se[si+3]] + ... (57358 deferred plain flush
+// walks the retained bounds vec instead of resetting it).
+// Returns the vec name and the emitted pair-offset text;
+// offset is "" for the literal-bounds form.
+func (e *emitter) slicePairsVecOffset(ops []ast.Expr) (string, string, bool) {
+	vec := ""
+	offsetName := ""
+	offset := ""
+	for i, op := range ops {
+		se, ok := ast.Unparen(op).(*ast.SliceExpr)
+		if !ok || se.Low == nil || se.High == nil || se.Max != nil {
+			return "", "", false
+		}
+		for j, bound := range []ast.Expr{se.Low, se.High} {
+			ix, ok := ast.Unparen(bound).(*ast.IndexExpr)
+			if !ok {
+				return "", "", false
+			}
+			id, ok := ast.Unparen(ix.X).(*ast.Ident)
+			if !ok {
+				return "", "", false
+			}
+			if vec == "" {
+				vec = id.Name
+			} else if id.Name != vec {
+				return "", "", false
+			}
+			want := 2*i + j
+			switch ix2 := ast.Unparen(ix.Index).(type) {
+			case *ast.BasicLit:
+				if ix2.Kind != token.INT {
+					return "", "", false
+				}
+				n, err := strconv.Atoi(ix2.Value)
+				if err != nil || n != want || offsetName != "" {
+					return "", "", false
+				}
+			case *ast.Ident:
+				if want != 0 {
+					return "", "", false
+				}
+				if offsetName == "" {
+					offsetName = ix2.Name
+					v, err := e.expr(ix2)
+					if err != nil {
+						return "", "", false
+					}
+					offset = fmt.Sprintf("(%s as u64) / 2", v)
+				} else if ix2.Name != offsetName {
+					return "", "", false
+				}
+			case *ast.BinaryExpr:
+				if ix2.Op != token.ADD {
+					return "", "", false
+				}
+				oid, ok := ast.Unparen(ix2.X).(*ast.Ident)
+				if !ok {
+					return "", "", false
+				}
+				lit, ok := ast.Unparen(ix2.Y).(*ast.BasicLit)
+				if !ok || lit.Kind != token.INT {
+					return "", "", false
+				}
+				n, err := strconv.Atoi(lit.Value)
+				if err != nil || n != want {
+					return "", "", false
+				}
+				if offsetName == "" {
+					offsetName = oid.Name
+					v, err := e.expr(oid)
+					if err != nil {
+						return "", "", false
+					}
+					offset = fmt.Sprintf("(%s as u64) / 2", v)
+				} else if oid.Name != offsetName {
+					return "", "", false
+				}
+			default:
+				return "", "", false
+			}
+		}
+	}
+	return vec, offset, vec != ""
+}
+
 // slicePairsVec reports whether every operand is a slice whose
 // bounds are consecutive index pairs of one vec:
 // base[se[0]:se[1]] + base[se[2]:se[3]] + ... (54889). The vec
@@ -1967,6 +2142,16 @@ fn __gosla_write_slice_pairs(handle: u64, base: Str, se: &Vec<i64>, count: u64) 
 // helperWritePairsPrefix is the prefix+line form (56985): one
 // runtime sa_io_writev_pairs_prefix call alternates the shared
 // prefix iovec with each bounds-vec line slice of base.
+// helperWriteSlicePairsAt is the offset form of
+// __gosla_write_slice_pairs (57358): one runtime
+// sa_io_writev_pairs_at call gathers from a pair offset in
+// the retained bounds vec.
+const helperWriteSlicePairsAt = `
+fn __gosla_write_slice_pairs_at(handle: u64, base: Str, se: &Vec<i64>, offset: u64, count: u64) -> i32 {
+    return sa_io_writev_pairs_at(handle, STR_PTR(base), str_len(base), VEC_AS_PTR(se), offset, count);
+}
+`
+
 const helperWritePairsPrefix = `
 fn __gosla_write_slice_pairs_prefix(handle: u64, prefix: Str, base: Str, se: &Vec<i64>, offset: u64, count: u64) -> i32 {
     return sa_io_writev_pairs_prefix(handle, STR_PTR(prefix), str_len(prefix), STR_PTR(base), str_len(base), VEC_AS_PTR(se), offset, count);
@@ -2357,6 +2542,215 @@ fn __gosla_str_last_byte(hay: Str, bound: i64, c: i64) -> i64 {
     return r as i64;
 }
 `
+
+// Bounded IndexByte (57358): non-pure hay for
+// strings.IndexByte over a slice range; relative result.
+const helperStrIndexByteRange = `
+fn __gosla_str_index_byte_range(hay: Str, from: i64, to: i64, c: i64) -> i64 {
+    let r: i32 = sa_string_index_byte_range(STR_PTR(hay), str_len(hay), from as u64, to as u64, c as u64);
+    return r as i64;
+}
+`
+
+// Fused index/NUL (57358): non-pure hay/needle for the
+// recognised helper idiom; packed result (rel+1, bit32 NUL).
+const helperIndexNul = `
+fn __gosla_index_nul(hay: Str, needle: Str, from: i64, fold: bool) -> i64 {
+    return sa_string_index_rel_nul(STR_PTR(hay), str_len(hay), STR_PTR(needle), str_len(needle), from as u64, fold);
+}
+`
+
+// isFusedIndexNulDecl recognises the fused index/NUL helper
+// idiom (Muse 57358): a local function
+//
+//	func indexNulPacked(text string, needle string, pos int, fold bool) int {
+//		search := text
+//		if fold {
+//			search = strings.ToLower(text)
+//		}
+//		rel := strings.Index(search[pos:], needle)
+//		end := len(search)
+//		if rel >= 0 {
+//			end = pos + rel + len(needle)
+//		}
+//		packed := rel + 1
+//		if strings.IndexByte(search[pos:end], 0) >= 0 {
+//			packed = packed + 4294967296
+//		}
+//		return packed
+//	}
+//
+// whose Go body is the exact two-traversal semantics (the
+// oracle form). Calls lower to the runtime
+// sa_string_index_rel_nul packed extern, which tracks NUL
+// bytes inside the needle scan windows (det24: chunked
+// interleaving did not beat two traversals under load; the
+// fused window compare costs ~one traversal). Any deviation
+// from the shape keeps the ordinary body emission. The
+// declaration itself is still emitted (dead but valid), so
+// taking the function as a value keeps working.
+func (e *emitter) isFusedIndexNulDecl(fn *ast.FuncDecl) bool {
+	if fn.Recv != nil || fn.Body == nil || fn.Type.Params == nil || fn.Type.Results == nil {
+		return false
+	}
+	var params []string
+	var ptypes []types.Type
+	for _, field := range fn.Type.Params.List {
+		for _, n := range field.Names {
+			params = append(params, n.Name)
+			ptypes = append(ptypes, e.info.TypeOf(field.Type))
+		}
+	}
+	if len(params) != 4 || fn.Type.Results.NumFields() != 1 {
+		return false
+	}
+	if !e.isString(ptypes[0]) || !e.isString(ptypes[1]) || !e.isInt(ptypes[2]) {
+		return false
+	}
+	if b, ok := ptypes[3].Underlying().(*types.Basic); !ok || b.Kind() != types.Bool {
+		return false
+	}
+	if !e.isInt(e.info.TypeOf(fn.Type.Results.List[0].Type)) {
+		return false
+	}
+	text, needle, pos, fold := params[0], params[1], params[2], params[3]
+	ident := func(x ast.Expr, name string) bool {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		return ok && id.Name == name
+	}
+	assign := func(s ast.Stmt, tok token.Token) (string, ast.Expr, bool) {
+		as, ok := s.(*ast.AssignStmt)
+		if !ok || as.Tok != tok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+			return "", nil, false
+		}
+		id, ok := as.Lhs[0].(*ast.Ident)
+		if !ok {
+			return "", nil, false
+		}
+		return id.Name, as.Rhs[0], true
+	}
+	body := fn.Body.List
+	if len(body) != 8 {
+		return false
+	}
+	search, rhs, ok := assign(body[0], token.DEFINE)
+	if !ok || !ident(rhs, text) {
+		return false
+	}
+	ifStmt, ok := body[1].(*ast.IfStmt)
+	if !ok || ifStmt.Init != nil || ifStmt.Else != nil || !ident(ifStmt.Cond, fold) ||
+		len(ifStmt.Body.List) != 1 {
+		return false
+	}
+	lhs, rhs, ok := assign(ifStmt.Body.List[0], token.ASSIGN)
+	if !ok || lhs != search {
+		return false
+	}
+	call, ok := ast.Unparen(rhs).(*ast.CallExpr)
+	if !ok || !e.isPkgSel(call.Fun, "strings", "ToLower") || len(call.Args) != 1 ||
+		!ident(call.Args[0], text) {
+		return false
+	}
+	rel, rhs, ok := assign(body[2], token.DEFINE)
+	if !ok {
+		return false
+	}
+	call, ok = ast.Unparen(rhs).(*ast.CallExpr)
+	if !ok || !e.isPkgSel(call.Fun, "strings", "Index") || len(call.Args) != 2 ||
+		!ident(call.Args[1], needle) {
+		return false
+	}
+	se, ok := ast.Unparen(call.Args[0]).(*ast.SliceExpr)
+	if !ok || se.Slice3 || se.High != nil || se.Low == nil ||
+		!ident(se.X, search) || !ident(se.Low, pos) {
+		return false
+	}
+	end, rhs, ok := assign(body[3], token.DEFINE)
+	if !ok {
+		return false
+	}
+	call, ok = ast.Unparen(rhs).(*ast.CallExpr)
+	if !ok || !ident(call.Fun, "len") || len(call.Args) != 1 || !ident(call.Args[0], search) {
+		return false
+	}
+	ifStmt, ok = body[4].(*ast.IfStmt)
+	if !ok || ifStmt.Init != nil || ifStmt.Else != nil || len(ifStmt.Body.List) != 1 {
+		return false
+	}
+	bin, ok := ast.Unparen(ifStmt.Cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.GEQ || !ident(bin.X, rel) {
+		return false
+	}
+	if lit, ok := ast.Unparen(bin.Y).(*ast.BasicLit); !ok || lit.Value != "0" {
+		return false
+	}
+	lhs, rhs, ok = assign(ifStmt.Body.List[0], token.ASSIGN)
+	if !ok || lhs != end {
+		return false
+	}
+	bin, ok = ast.Unparen(rhs).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.ADD {
+		return false
+	}
+	bin2, ok := ast.Unparen(bin.X).(*ast.BinaryExpr)
+	if !ok || bin2.Op != token.ADD || !ident(bin2.X, pos) || !ident(bin2.Y, rel) {
+		return false
+	}
+	call, ok = ast.Unparen(bin.Y).(*ast.CallExpr)
+	if !ok || !ident(call.Fun, "len") || len(call.Args) != 1 || !ident(call.Args[0], needle) {
+		return false
+	}
+	packed, rhs, ok := assign(body[5], token.DEFINE)
+	if !ok {
+		return false
+	}
+	bin, ok = ast.Unparen(rhs).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.ADD || !ident(bin.X, rel) {
+		return false
+	}
+	if lit, ok := ast.Unparen(bin.Y).(*ast.BasicLit); !ok || lit.Value != "1" {
+		return false
+	}
+	ifStmt, ok = body[6].(*ast.IfStmt)
+	if !ok || ifStmt.Init != nil || ifStmt.Else != nil || len(ifStmt.Body.List) != 1 {
+		return false
+	}
+	bin, ok = ast.Unparen(ifStmt.Cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.GEQ {
+		return false
+	}
+	if lit, ok := ast.Unparen(bin.Y).(*ast.BasicLit); !ok || lit.Value != "0" {
+		return false
+	}
+	call, ok = ast.Unparen(bin.X).(*ast.CallExpr)
+	if !ok || !e.isPkgSel(call.Fun, "strings", "IndexByte") || len(call.Args) != 2 {
+		return false
+	}
+	if lit, ok := ast.Unparen(call.Args[1]).(*ast.BasicLit); !ok || lit.Value != "0" {
+		return false
+	}
+	se, ok = ast.Unparen(call.Args[0]).(*ast.SliceExpr)
+	if !ok || se.Slice3 || se.Low == nil || se.High == nil ||
+		!ident(se.X, search) || !ident(se.Low, pos) || !ident(se.High, end) {
+		return false
+	}
+	lhs, rhs, ok = assign(ifStmt.Body.List[0], token.ASSIGN)
+	if !ok || lhs != packed {
+		return false
+	}
+	bin, ok = ast.Unparen(rhs).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.ADD || !ident(bin.X, packed) {
+		return false
+	}
+	if lit, ok := ast.Unparen(bin.Y).(*ast.BasicLit); !ok || lit.Value != "4294967296" {
+		return false
+	}
+	ret, ok := body[7].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 || !ident(ret.Results[0], packed) {
+		return false
+	}
+	return true
+}
 
 // Low-wall 50710: string([]byte) via one bulk packed extend into a
 // fresh Vec<u8>, then str_from_bytes_v over the packed buffer.
