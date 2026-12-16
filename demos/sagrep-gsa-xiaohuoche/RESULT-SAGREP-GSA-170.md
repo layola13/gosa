@@ -3025,6 +3025,32 @@ vs go oracle; JS shim extracted under node pass;
 old/new cmp byte-equal standard set + 107 CMP-OK
 incl 15 NUL/binary cases x plain/-i/-c/-n/-l/
 multi, non-ASCII -i. Verify 43/44 S1 only.
-go test ./cmd/gosla timed out 600s under load
-(rerun pending). Same-window + eight-grid final
-numbers pending checkpoint (Muse 57836).
+go test ./cmd/gosla first run timed out 600s
+under load; rerun -timeout 30m PASS 484.5s.
+
+Checkpoint landed (Muse 57836, DM 57845): sci
+main 16508855, gosa main f6722dbc, gosa branch
+66873295, sala branch 43d46576, readbacks OK.
+
+Recheck cap512 (21 rounds discard-first, load
+28.0->10.4): low 0.752 median / 0.566 min, high
+1.002/1.170, mid 0.905/0.835, -i 1.037/1.050,
+-c 0.863/1.359, --files 0.931/0.882, sci-rc
+1.532/1.034, sci-r 1.608/0.896 (medians load
+noise, mins ~parity). Eight-grid repeats 15,
+load 16.2->15.0, absolutes ~3-4x quiet: low
+202.1ms/0.98x rg (old 292.5/1.42x) -- 1.1x
+target met in this window, no tie claim under
+load; high 1.21x, -c 1.12x, -i 0.82x, sci-r
+1.04x, 5000-r 1.38x, -l 1.13x, --files 0.09x
+(rg ratio basis differs from 56985 window).
+
+Residuals: dense plain still resolves binary at
+512-line cap (gap IndexByte per match until
+resolved); fold dense-fallback NUL memchr span;
+-n itoa slots/extern ceiling, parts/print for
+-n; ReadFile/policy per-file (ruili); walk
+concat ~880ns/entry; threads ceiling no SLA
+surface; S1; windows dense Horspool; mmap
+fault-in; SIGBUS truncation; -i ASCII only;
+needle newline; i32 2GiB cap; exec floor.
