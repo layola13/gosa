@@ -3149,3 +3149,45 @@ windows dense Horspool; mmap fault-in; SIGBUS
 truncation; -i ASCII only; needle newline;
 i32 2GiB cap; exec floor; sa rebuild cost
 after cache cleanup.
+
+## Segment 58241 5000-r residual (checkpoint)
+
+Assignment Muse DM 58241 (eight-grid worst
+5000-r 199.7ms/2.34x rg; rg -j1 201.9 ~= sagrep
+199.7, rg -j8 85.3: single-thread parity, gap is
+threads). det26 pricing (interleaved
+discard-first, smalltree 100x50, needle
+allocator, 1000 hits; load 8.8->15.2 then
+5.3->8.0, absolutes inflated, median/min ms):
+s-walk 15.5/10.8, s-names 81.6/10.9, s-read
+216.9/191.1, s-readnul 248.5/183.6, s-scan
+286.3/195.8, s-stream 214.6/183.5, sagrep-r
+309.1/202.2 (det26b 288.1/216.0), rg-j1
+332.7/203.1 (303.4/296.9), rg-j8 178.5/101.3
+(109.7/97.6), grep-r 200.5/118.5, c-walk
+6.2/4.8, c-read 194.8/179.1, c-scan
+205.2/122.7, c-full1 307.5/217.3
+(292.7/212.4), c-full8 148.8/96.0
+(123.3/100.0), gor-scan1 242.9/194.4
+(213.9/198.2), gor-scan8 unbuffered per-file
+channel 382.6/207.9 (347.0/287.6 -- rendezvous
+per file kills it), gor-scan8buf buffered jobs
+186.6/103.1, gor-scan8p top-level-entry
+partition + per-worker ordered block
+195.0/109.4 (byte-equal vs sagrep-r), gor-burn1
+7945.2/7603.9, gor-burn8 1995.0/1680.6 (~4x,
+real threads, load-limited). ReadFile+string+
+append ~200ms/5000 files dominates and matches
+C read floor; walk ~11ms. Design: parallel -r
+(plain/-n/-i, not -c/-l/--files): partition each
+dir root's sorted top-level entries into 8
+contiguous ranges, 8 goroutine workers walk+
+read+scan own range into ordered output blocks
+(+ binary-message block + count channels), main
+writes blocks in range order; file roots and
+small roots stay sequential. Gosla goroutine
+constraints priced in: go/make(chan) not in
+loops or if-blocks (join-scope emit bug),
+return with live channels refused (inner block),
+needle/root bound per worker via [:] copies,
+channel range int/bool only (sentinel recv).
