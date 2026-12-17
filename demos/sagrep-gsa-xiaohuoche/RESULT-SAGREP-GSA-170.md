@@ -3517,3 +3517,41 @@ parallel gate if paired pricing wins at sci shape;
 (2) fused seqListRoot scan-inline during walk for
 the sequential shape, no names retention, stdout
 order identical, walk errors stderr same order.
+
+## Segment 58811 -l residual (complete)
+
+Implementation (main.go only): parList and
+parCountFiles range-only clones (each worker clones
+only its range; 1x names total, not 8x full clones),
+worker lo/hi 0..len(w). Determination DM 59182,
+checkpoint gosa 5678cf60 / sala 593726a7. Priced
+negatives: parallel gate 256 at sci 507-shape
+paired 1.27x -l / 1.22x -li / 1.25x -c worse even
+range-clone (contention), gate stays 2000; fused
+seqListRoot scan-inline paired l-sci 0.92-1.01x /
+li 1.04-1.08x across loads, gain evaporates at low
+load, reverted before landing (probe p_new30 7
+shapes byte-equal vs Go oracle retained as pricing
+evidence).
+
+Verification: old/new 168 CMP-OK battery; verify
+43/44 S1 only (probe 25/26, probe2 13/13, check
+SPEC-FAIL S1); go test ./cmd/gosla PASS 68.0s.
+
+Timing: paired ABAB 40 rounds load 3.9->5.6:
+l-sci 0.970, li-sci 1.053 (untouched seq path,
+layout), l5000 0.961, ltree 0.918, c-sci 0.956,
+c5000 0.916, scir 0.990, high 0.989; earlier
+load 7.8: l5000 0.852, ltree 0.870, c5000 0.932.
+Eight-grid repeats 15, load 5.9->6.1: low
+49.7ms/1.22x rg, high 208.7/1.32x, -c 35.4/0.44x,
+-i 196.9/0.84x, sci-r 33.7/2.05x, 5000-r
+45.6/1.78x, -l 28.6/2.03x (old 26.8/1.90x same
+window, paired 0.970), --files 5.8/0.71x. No
+grep/bgrep tie or reward claim (-l sci-shape floor
+is ReadFile/policy, ruili's surface).
+
+Residuals: sci-shape ReadFile/policy floor
+(sci-r/-l/-c); dense-match -r sequential;
+multi-root parallel/gather-retain; walk concat;
+S1; main fn-size 9283/10000; nmulti/li layout.

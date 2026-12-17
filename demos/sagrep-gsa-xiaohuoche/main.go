@@ -1235,6 +1235,11 @@ func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, f
 
 
 
+// 58811: parList/parCountFiles range-only clones
+// (1x names total, not 8x full clones; 5000-shape
+// paired 0.85-0.93x; sci 507-shape parallel still
+// 1.27x worse, gate stays 2000; fused seqListRoot
+// priced ~1.0x at low load, reverted).
 // 58421 -l residual: det27 priced sci src -l at sagrep
 // 26.0ms vs rg-j1 16.3 / rg-j8 11.9 / C seq-full 11.2
 // (load 5.3); scan early-exit and print ~0, read floor
@@ -1365,60 +1370,60 @@ func parList(names []string, needle string, flagI bool) int {
 		n8 := needle[:]
 		w1 := []string{}
 		ci1 := 0
-		for ci1 < len(names) {
+		for ci1 < per {
 			w1 = append(w1, names[ci1])
 			ci1 = ci1 + 1
 		}
 		w2 := []string{}
-		ci2 := 0
-		for ci2 < len(names) {
+		ci2 := per
+		for ci2 < per*2 {
 			w2 = append(w2, names[ci2])
 			ci2 = ci2 + 1
 		}
 		w3 := []string{}
-		ci3 := 0
-		for ci3 < len(names) {
+		ci3 := per*2
+		for ci3 < per*3 {
 			w3 = append(w3, names[ci3])
 			ci3 = ci3 + 1
 		}
 		w4 := []string{}
-		ci4 := 0
-		for ci4 < len(names) {
+		ci4 := per*3
+		for ci4 < per*4 {
 			w4 = append(w4, names[ci4])
 			ci4 = ci4 + 1
 		}
 		w5 := []string{}
-		ci5 := 0
-		for ci5 < len(names) {
+		ci5 := per*4
+		for ci5 < per*5 {
 			w5 = append(w5, names[ci5])
 			ci5 = ci5 + 1
 		}
 		w6 := []string{}
-		ci6 := 0
-		for ci6 < len(names) {
+		ci6 := per*5
+		for ci6 < per*6 {
 			w6 = append(w6, names[ci6])
 			ci6 = ci6 + 1
 		}
 		w7 := []string{}
-		ci7 := 0
-		for ci7 < len(names) {
+		ci7 := per*6
+		for ci7 < per*7 {
 			w7 = append(w7, names[ci7])
 			ci7 = ci7 + 1
 		}
 		w8 := []string{}
-		ci8 := 0
-		for ci8 < len(names) {
+		ci8 := per*7
+		for ci8 < n {
 			w8 = append(w8, names[ci8])
 			ci8 = ci8 + 1
 		}
-		go workerList(w1, 0, per, n1, flagI, o1, c1)
-		go workerList(w2, per, per*2, n2, flagI, o2, c2)
-		go workerList(w3, per*2, per*3, n3, flagI, o3, c3)
-		go workerList(w4, per*3, per*4, n4, flagI, o4, c4)
-		go workerList(w5, per*4, per*5, n5, flagI, o5, c5)
-		go workerList(w6, per*5, per*6, n6, flagI, o6, c6)
-		go workerList(w7, per*6, per*7, n7, flagI, o7, c7)
-		go workerList(w8, per*7, n, n8, flagI, o8, c8)
+		go workerList(w1, 0, len(w1), n1, flagI, o1, c1)
+		go workerList(w2, 0, len(w2), n2, flagI, o2, c2)
+		go workerList(w3, 0, len(w3), n3, flagI, o3, c3)
+		go workerList(w4, 0, len(w4), n4, flagI, o4, c4)
+		go workerList(w5, 0, len(w5), n5, flagI, o5, c5)
+		go workerList(w6, 0, len(w6), n6, flagI, o6, c6)
+		go workerList(w7, 0, len(w7), n7, flagI, o7, c7)
+		go workerList(w8, 0, len(w8), n8, flagI, o8, c8)
 		s1 := <-o1
 		v1 := <-c1
 		s2 := <-o2
@@ -2047,60 +2052,60 @@ func parCountFiles(names []string, needle string, flagI bool) int {
 		n8 := needle[:]
 		w1 := []string{}
 		ci1 := 0
-		for ci1 < len(names) {
+		for ci1 < per {
 			w1 = append(w1, names[ci1])
 			ci1 = ci1 + 1
 		}
 		w2 := []string{}
-		ci2 := 0
-		for ci2 < len(names) {
+		ci2 := per
+		for ci2 < per*2 {
 			w2 = append(w2, names[ci2])
 			ci2 = ci2 + 1
 		}
 		w3 := []string{}
-		ci3 := 0
-		for ci3 < len(names) {
+		ci3 := per*2
+		for ci3 < per*3 {
 			w3 = append(w3, names[ci3])
 			ci3 = ci3 + 1
 		}
 		w4 := []string{}
-		ci4 := 0
-		for ci4 < len(names) {
+		ci4 := per*3
+		for ci4 < per*4 {
 			w4 = append(w4, names[ci4])
 			ci4 = ci4 + 1
 		}
 		w5 := []string{}
-		ci5 := 0
-		for ci5 < len(names) {
+		ci5 := per*4
+		for ci5 < per*5 {
 			w5 = append(w5, names[ci5])
 			ci5 = ci5 + 1
 		}
 		w6 := []string{}
-		ci6 := 0
-		for ci6 < len(names) {
+		ci6 := per*5
+		for ci6 < per*6 {
 			w6 = append(w6, names[ci6])
 			ci6 = ci6 + 1
 		}
 		w7 := []string{}
-		ci7 := 0
-		for ci7 < len(names) {
+		ci7 := per*6
+		for ci7 < per*7 {
 			w7 = append(w7, names[ci7])
 			ci7 = ci7 + 1
 		}
 		w8 := []string{}
-		ci8 := 0
-		for ci8 < len(names) {
+		ci8 := per*7
+		for ci8 < n {
 			w8 = append(w8, names[ci8])
 			ci8 = ci8 + 1
 		}
-		go workerCountFiles(w1, 0, per, n1, flagI, o1, c1)
-		go workerCountFiles(w2, per, per*2, n2, flagI, o2, c2)
-		go workerCountFiles(w3, per*2, per*3, n3, flagI, o3, c3)
-		go workerCountFiles(w4, per*3, per*4, n4, flagI, o4, c4)
-		go workerCountFiles(w5, per*4, per*5, n5, flagI, o5, c5)
-		go workerCountFiles(w6, per*5, per*6, n6, flagI, o6, c6)
-		go workerCountFiles(w7, per*6, per*7, n7, flagI, o7, c7)
-		go workerCountFiles(w8, per*7, n, n8, flagI, o8, c8)
+		go workerCountFiles(w1, 0, len(w1), n1, flagI, o1, c1)
+		go workerCountFiles(w2, 0, len(w2), n2, flagI, o2, c2)
+		go workerCountFiles(w3, 0, len(w3), n3, flagI, o3, c3)
+		go workerCountFiles(w4, 0, len(w4), n4, flagI, o4, c4)
+		go workerCountFiles(w5, 0, len(w5), n5, flagI, o5, c5)
+		go workerCountFiles(w6, 0, len(w6), n6, flagI, o6, c6)
+		go workerCountFiles(w7, 0, len(w7), n7, flagI, o7, c7)
+		go workerCountFiles(w8, 0, len(w8), n8, flagI, o8, c8)
 		s1 := <-o1
 		v1 := <-c1
 		s2 := <-o2
