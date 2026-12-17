@@ -3495,3 +3495,25 @@ overhead (ruili's surface) is now the sci-r/-l/-c
 floor; dense-match -r sequential; multi-root
 parallel/gather-retain; walk concat; S1; main
 fn-size 9283/10000; nmulti layout regression.
+
+## Segment 58811 -l residual (pricing checkpoint)
+
+Entry: sci-r branch 9ab485fb booked; -l eight-grid
+51.3ms/2.02x rg (load 12.3->13.2), sci src 507
+files, 356 hit files. Path today: collectList names
+retain, then seqList (<2000) ReadFile+Index, parList
+>=2000 with 8 full names clones. det30 interleaved
+discard-first, load ~9.8, median/min ms: sagrep-l
+38.9/23.3, -li 41.3/23.0, l5000 90.1/72.1, rg-l-j1
+34.5/19.7, rg-l-j8 20.4/13.5, grep-l 23.5/12.6;
+C walk 5.0/2.1, collect-scan 16.6/8.8, fused
+18.4/9.3, fused-noprint 16.8/10.8, par4 13.7/7.6,
+par8 16.1/6.4. Names retain is cheap in C (fused
+~= collect-scan); sagrep gap vs C is per-file
+ReadFile/policy + walk concat. Design (JEV): (1)
+parList range-only clones (each worker clones only
+its range, total 1x names not 8x) and lower the
+parallel gate if paired pricing wins at sci shape;
+(2) fused seqListRoot scan-inline during walk for
+the sequential shape, no names retention, stdout
+order identical, walk errors stderr same order.
