@@ -3367,3 +3367,55 @@ seq countLines; count only. Multi-file / -cl keep old
 gather path exactly. countLines = Index loop +
 IndexByte newline skip (same-line dedup by
 construction).
+
+## Segment 58596 -c threads (complete)
+
+Implementation (main.go only; no sci/gosla change):
+countLines (Index loop + IndexByte newline skip, fold
+via conditional ToLower alias); single-root -r -c
+countBranch collectList names, >=2000 files
+parCountFiles 8 workers (inline name clones --
+shared-names variant refused UseAfterMove), ordered
+name:count blocks; <2000 seqCountFiles fused; file
+root name:count; walk errors stderr before stdout,
+exit 2. Single-source -c countSingle (file/stdin/-):
+>=4MiB parCountText 8 line-aligned chunk workers
+over mmap text, else seq; count only. Multi-file /
+-cl / --files keep old gather path exactly. Dispatch
+via countDispatch helper (inline dispatch pushed main
+to 10247 fn-size; helper main 9283/10000). Count block
+moved after main (layout variant).
+
+Verification: p_new28 probe 10 shapes byte-equal vs
+go oracle (bintree plain/-i, smallroot, sci src,
+missing, file root, single high plain/-i, low,
+missing); old/new 159 CMP-OK standard + NUL/binary +
+parallel + -l + -c battery (ci/ctree/c5000/csmall/
+cslash/cbin/cbini/cmiss/cfile/ccl/cmulti/cn/
+cnomatch/cdot/csingle/csinglei/csinglelow/
+csinglemiss/csingledir/csinglenomatch/cmulti-file/
+cstdin/cdash); verify 43/44 S1 only (probe 25/26,
+probe2 13/13, check SPEC-FAIL S1); go test
+./cmd/gosla PASS 61.0s (no gosla change).
+
+Timing: same-window interleaved 16 discard-first,
+load 4.8->4.7: -c 0.430x median/0.376x min, -ic
+0.405/0.348, treec 0.599/0.551, ctree 0.624/0.543,
+c5000 0.590/0.520, clow 0.784/0.746, scirc
+0.968/0.924, other cells ~parity. Honest negative:
+nmulti (untouched path) median 1.085 same-window,
+interleaved rechecks 1.075/1.065/1.051 median (min
+1.03-1.08) -- binary-layout effect of added code,
+not path logic; sci-r recheck min 0.995. Eight-grid
+repeats 15, load 2.5->5.9: low 36.9ms/1.07x rg,
+high 168.0/1.19x, -c 26.5/0.38x (old 64.8/0.93x
+same window), -i 184.5/0.87x, sci-r 33.5/2.07x,
+5000-r 35.4/1.67x, -l 22.4/2.03x, --files
+4.6/0.70x. No grep/bgrep tie, no reward claim
+(sci-r/-l/5000-r cells remain >1.6x rg).
+
+Residuals: sci-shape -l/-c ReadFile/policy (ruili);
+dense-match -r sequential; multi-root parallel;
+walk concat; S1; main fn-size 9283/10000; nmulti
+layout regression ~1.05x median; grep-c kwset
+outlier (2.0ms) unexplained by threads.
