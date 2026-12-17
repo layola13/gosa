@@ -1145,25 +1145,33 @@ func parRoot(root string, nFiles int, nDirs int, needle string, flagN bool, flag
 	return total
 }
 
-// seqRoot: sequential -r over one dir root, gather-then-
-// scan order identical to the main gather path. Root
-// files/dirs come from the branch's single ReadDir (a
-// second ReadDir of a flat 5000-entry root priced 1.13x
-// same-window). Returns count, negated-1 on walk error.
+// seqRoot: sequential -r over one dir root, fused
+// scan-inline in gather order (root files sorted, then
+// subtrees DFS sorted; root files/dirs come from the
+// branch's single ReadDir). 58713 det29: gather-retain
+// priced +11.1ms over fused on sci src (507 files,
+// texts rescanned cold); no names/texts/binaries
+// retention, binary messages deferred to a block after
+// the walk so stderr order stays walk errors then
+// binary (gather-first order). Returns count,
+// negated-1 on walk error.
 func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, flagI bool, nul string) int {
-	names := []string{}
-	texts := []string{}
-	binaries := []bool{}
+	count := 0
 	hadError := false
+	binBlock := ""
 	fi := 0
 	for fi < len(rootFiles) {
 		path := rootFiles[fi]
 		data, ferr := os.ReadFile(path)
 		if ferr == nil {
-			names = append(names, path)
 			txt := string(data)
-			texts = append(texts, txt)
-			binaries = append(binaries, strings.Index(txt, nul) >= 0)
+			r := scanSource(txt, needle, path, true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+			if r < 0 {
+				binBlock = binBlock + "Binary file " + path + " matches\n"
+				count = count - r
+			} else {
+				count = count + r
+			}
 		}
 		fi = fi + 1
 	}
@@ -1190,10 +1198,14 @@ func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, f
 						path := prefix + entries[ei].Name()
 						data, ferr := os.ReadFile(path)
 						if ferr == nil {
-							names = append(names, path)
 							txt := string(data)
-							texts = append(texts, txt)
-							binaries = append(binaries, strings.Index(txt, nul) >= 0)
+							r := scanSource(txt, needle, path, true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+							if r < 0 {
+								binBlock = binBlock + "Binary file " + path + " matches\n"
+								count = count - r
+							} else {
+								count = count + r
+							}
 						}
 					}
 					ei = ei + 1
@@ -1212,17 +1224,8 @@ func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, f
 		}
 		di0 = di0 + 1
 	}
-	count := 0
-	si := 0
-	for si < len(names) {
-		r := scanSource(texts[si], needle, names[si], true, flagN, false, false, binaries[si], flagI)
-		if r < 0 {
-			fmt.Fprintf(os.Stderr, "Binary file %s matches\n", names[si])
-			count = count - r
-		} else {
-			count = count + r
-		}
-		si = si + 1
+	if len(binBlock) > 0 {
+		os.Stderr.WriteString(binBlock)
 	}
 	if hadError {
 		return -count - 1

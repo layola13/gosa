@@ -1,0 +1,837 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// p_new29: fused seqRoot extracted from main.go (58713)
+// verbatim; oracle = go run, candidate = gosla build.
+// Args: root needle flagN(0/1) flagI(0/1).
+
+func errPath(name string, msg string) {
+	fmt.Fprintf(os.Stderr, "sagrep: %s: %s\n", name, msg)
+}
+
+// statKind: 0 = absent (or broken symlink; os.Stat is lstat),
+// 1 = directory, 2 = other (file or symlink).
+
+func dirPrefix(dir string) string {
+	prefix := dir + "/"
+	if len(dir) > 1 {
+		if dir[len(dir)-1] == 47 {
+			prefix = dir[:len(dir)-1] + "/"
+		}
+	}
+	if dir == "/" {
+		prefix = "/"
+	}
+	return prefix
+}
+
+// joinParts: concat16 groups then pairwise merge.
+// Accumulator join (block = block + ...) copies the
+// growing block per group -- quadratic, priced 31x
+// regression on flat 5000-r (50000 parts) same-window.
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	digits := "0123456789"
+	b := []byte{}
+	for n > 0 {
+		d := n - (n/10)*10
+		b = append(b, digits[d])
+		n = n / 10
+	}
+	i := 0
+	j := len(b) - 1
+	for i < j {
+		t := b[i]
+		b[i] = b[j]
+		b[j] = t
+		i = i + 1
+		j = j - 1
+	}
+	return string(b)
+}
+
+// 55488 mixed writev: -n/multi lines store pieces as separate
+// parts slots (prefix-view / itoa / colon-view / line slice
+// incl newline) and flush as one gather-write chain, instead
+// of a per-line concat alloc+copy (det18 probe: multi 0.44x,
+// -n 0.69x, -n-multi 0.75x vs concat). Piece count per line is
+// fixed per shape (2/3/4); an unterminated final line keeps
+// the count via slice+"\n" concat (once per source). Plain
+// var/literal slot stores fail the type check (primitive vs
+// Str handle), so prefix/colon go through slice views. Each
+// shape gets its own loop: piece stores inside scanSource
+// regressed in situ (big-fn register pressure).
+
+
+func scanMulti(text string, needle string, prefix string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	// 56985 prefix-pairs print: se int pairs + prefix/slice
+	// chains fuse into the runtime prefix-pairs gather-write
+	// (det23: parts slots ~390ns/match + flush index-read
+	// clones ~340ns on flat5000; se pairs ~7ms/250k over
+	// count). An unterminated final line keeps pair
+	// (start, len) and the missing newline is written after
+	// the remainder flush (it is the last line).
+	se := []int{}
+	pos := 0
+	needNL := false
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		se = append(se, start)
+		if end < len(text) {
+			se = append(se, end+1)
+		} else {
+			se = append(se, end)
+			needNL = true
+		}
+		if len(se) == 512 {
+			os.Stdout.WriteString(prefix + text[se[0]:se[1]] + prefix + text[se[2]:se[3]] + prefix + text[se[4]:se[5]] + prefix + text[se[6]:se[7]] + prefix + text[se[8]:se[9]] + prefix + text[se[10]:se[11]] + prefix + text[se[12]:se[13]] + prefix + text[se[14]:se[15]] + prefix + text[se[16]:se[17]] + prefix + text[se[18]:se[19]] + prefix + text[se[20]:se[21]] + prefix + text[se[22]:se[23]] + prefix + text[se[24]:se[25]] + prefix + text[se[26]:se[27]] + prefix + text[se[28]:se[29]] + prefix + text[se[30]:se[31]] + prefix + text[se[32]:se[33]] + prefix + text[se[34]:se[35]] + prefix + text[se[36]:se[37]] + prefix + text[se[38]:se[39]] + prefix + text[se[40]:se[41]] + prefix + text[se[42]:se[43]] + prefix + text[se[44]:se[45]] + prefix + text[se[46]:se[47]] + prefix + text[se[48]:se[49]] + prefix + text[se[50]:se[51]] + prefix + text[se[52]:se[53]] + prefix + text[se[54]:se[55]] + prefix + text[se[56]:se[57]] + prefix + text[se[58]:se[59]] + prefix + text[se[60]:se[61]] + prefix + text[se[62]:se[63]] + prefix + text[se[64]:se[65]] + prefix + text[se[66]:se[67]] + prefix + text[se[68]:se[69]] + prefix + text[se[70]:se[71]] + prefix + text[se[72]:se[73]] + prefix + text[se[74]:se[75]] + prefix + text[se[76]:se[77]] + prefix + text[se[78]:se[79]] + prefix + text[se[80]:se[81]] + prefix + text[se[82]:se[83]] + prefix + text[se[84]:se[85]] + prefix + text[se[86]:se[87]] + prefix + text[se[88]:se[89]] + prefix + text[se[90]:se[91]] + prefix + text[se[92]:se[93]] + prefix + text[se[94]:se[95]] + prefix + text[se[96]:se[97]] + prefix + text[se[98]:se[99]] + prefix + text[se[100]:se[101]] + prefix + text[se[102]:se[103]] + prefix + text[se[104]:se[105]] + prefix + text[se[106]:se[107]] + prefix + text[se[108]:se[109]] + prefix + text[se[110]:se[111]] + prefix + text[se[112]:se[113]] + prefix + text[se[114]:se[115]] + prefix + text[se[116]:se[117]] + prefix + text[se[118]:se[119]] + prefix + text[se[120]:se[121]] + prefix + text[se[122]:se[123]] + prefix + text[se[124]:se[125]] + prefix + text[se[126]:se[127]] + prefix + text[se[128]:se[129]] + prefix + text[se[130]:se[131]] + prefix + text[se[132]:se[133]] + prefix + text[se[134]:se[135]] + prefix + text[se[136]:se[137]] + prefix + text[se[138]:se[139]] + prefix + text[se[140]:se[141]] + prefix + text[se[142]:se[143]] + prefix + text[se[144]:se[145]] + prefix + text[se[146]:se[147]] + prefix + text[se[148]:se[149]] + prefix + text[se[150]:se[151]] + prefix + text[se[152]:se[153]] + prefix + text[se[154]:se[155]] + prefix + text[se[156]:se[157]] + prefix + text[se[158]:se[159]] + prefix + text[se[160]:se[161]] + prefix + text[se[162]:se[163]] + prefix + text[se[164]:se[165]] + prefix + text[se[166]:se[167]] + prefix + text[se[168]:se[169]] + prefix + text[se[170]:se[171]] + prefix + text[se[172]:se[173]] + prefix + text[se[174]:se[175]] + prefix + text[se[176]:se[177]] + prefix + text[se[178]:se[179]] + prefix + text[se[180]:se[181]] + prefix + text[se[182]:se[183]] + prefix + text[se[184]:se[185]] + prefix + text[se[186]:se[187]] + prefix + text[se[188]:se[189]] + prefix + text[se[190]:se[191]] + prefix + text[se[192]:se[193]] + prefix + text[se[194]:se[195]] + prefix + text[se[196]:se[197]] + prefix + text[se[198]:se[199]] + prefix + text[se[200]:se[201]] + prefix + text[se[202]:se[203]] + prefix + text[se[204]:se[205]] + prefix + text[se[206]:se[207]] + prefix + text[se[208]:se[209]] + prefix + text[se[210]:se[211]] + prefix + text[se[212]:se[213]] + prefix + text[se[214]:se[215]] + prefix + text[se[216]:se[217]] + prefix + text[se[218]:se[219]] + prefix + text[se[220]:se[221]] + prefix + text[se[222]:se[223]] + prefix + text[se[224]:se[225]] + prefix + text[se[226]:se[227]] + prefix + text[se[228]:se[229]] + prefix + text[se[230]:se[231]] + prefix + text[se[232]:se[233]] + prefix + text[se[234]:se[235]] + prefix + text[se[236]:se[237]] + prefix + text[se[238]:se[239]] + prefix + text[se[240]:se[241]] + prefix + text[se[242]:se[243]] + prefix + text[se[244]:se[245]] + prefix + text[se[246]:se[247]] + prefix + text[se[248]:se[249]] + prefix + text[se[250]:se[251]] + prefix + text[se[252]:se[253]] + prefix + text[se[254]:se[255]] + prefix + text[se[256]:se[257]] + prefix + text[se[258]:se[259]] + prefix + text[se[260]:se[261]] + prefix + text[se[262]:se[263]] + prefix + text[se[264]:se[265]] + prefix + text[se[266]:se[267]] + prefix + text[se[268]:se[269]] + prefix + text[se[270]:se[271]] + prefix + text[se[272]:se[273]] + prefix + text[se[274]:se[275]] + prefix + text[se[276]:se[277]] + prefix + text[se[278]:se[279]] + prefix + text[se[280]:se[281]] + prefix + text[se[282]:se[283]] + prefix + text[se[284]:se[285]] + prefix + text[se[286]:se[287]] + prefix + text[se[288]:se[289]] + prefix + text[se[290]:se[291]] + prefix + text[se[292]:se[293]] + prefix + text[se[294]:se[295]] + prefix + text[se[296]:se[297]] + prefix + text[se[298]:se[299]] + prefix + text[se[300]:se[301]] + prefix + text[se[302]:se[303]] + prefix + text[se[304]:se[305]] + prefix + text[se[306]:se[307]] + prefix + text[se[308]:se[309]] + prefix + text[se[310]:se[311]] + prefix + text[se[312]:se[313]] + prefix + text[se[314]:se[315]] + prefix + text[se[316]:se[317]] + prefix + text[se[318]:se[319]] + prefix + text[se[320]:se[321]] + prefix + text[se[322]:se[323]] + prefix + text[se[324]:se[325]] + prefix + text[se[326]:se[327]] + prefix + text[se[328]:se[329]] + prefix + text[se[330]:se[331]] + prefix + text[se[332]:se[333]] + prefix + text[se[334]:se[335]] + prefix + text[se[336]:se[337]] + prefix + text[se[338]:se[339]] + prefix + text[se[340]:se[341]] + prefix + text[se[342]:se[343]] + prefix + text[se[344]:se[345]] + prefix + text[se[346]:se[347]] + prefix + text[se[348]:se[349]] + prefix + text[se[350]:se[351]] + prefix + text[se[352]:se[353]] + prefix + text[se[354]:se[355]] + prefix + text[se[356]:se[357]] + prefix + text[se[358]:se[359]] + prefix + text[se[360]:se[361]] + prefix + text[se[362]:se[363]] + prefix + text[se[364]:se[365]] + prefix + text[se[366]:se[367]] + prefix + text[se[368]:se[369]] + prefix + text[se[370]:se[371]] + prefix + text[se[372]:se[373]] + prefix + text[se[374]:se[375]] + prefix + text[se[376]:se[377]] + prefix + text[se[378]:se[379]] + prefix + text[se[380]:se[381]] + prefix + text[se[382]:se[383]] + prefix + text[se[384]:se[385]] + prefix + text[se[386]:se[387]] + prefix + text[se[388]:se[389]] + prefix + text[se[390]:se[391]] + prefix + text[se[392]:se[393]] + prefix + text[se[394]:se[395]] + prefix + text[se[396]:se[397]] + prefix + text[se[398]:se[399]] + prefix + text[se[400]:se[401]] + prefix + text[se[402]:se[403]] + prefix + text[se[404]:se[405]] + prefix + text[se[406]:se[407]] + prefix + text[se[408]:se[409]] + prefix + text[se[410]:se[411]] + prefix + text[se[412]:se[413]] + prefix + text[se[414]:se[415]] + prefix + text[se[416]:se[417]] + prefix + text[se[418]:se[419]] + prefix + text[se[420]:se[421]] + prefix + text[se[422]:se[423]] + prefix + text[se[424]:se[425]] + prefix + text[se[426]:se[427]] + prefix + text[se[428]:se[429]] + prefix + text[se[430]:se[431]] + prefix + text[se[432]:se[433]] + prefix + text[se[434]:se[435]] + prefix + text[se[436]:se[437]] + prefix + text[se[438]:se[439]] + prefix + text[se[440]:se[441]] + prefix + text[se[442]:se[443]] + prefix + text[se[444]:se[445]] + prefix + text[se[446]:se[447]] + prefix + text[se[448]:se[449]] + prefix + text[se[450]:se[451]] + prefix + text[se[452]:se[453]] + prefix + text[se[454]:se[455]] + prefix + text[se[456]:se[457]] + prefix + text[se[458]:se[459]] + prefix + text[se[460]:se[461]] + prefix + text[se[462]:se[463]] + prefix + text[se[464]:se[465]] + prefix + text[se[466]:se[467]] + prefix + text[se[468]:se[469]] + prefix + text[se[470]:se[471]] + prefix + text[se[472]:se[473]] + prefix + text[se[474]:se[475]] + prefix + text[se[476]:se[477]] + prefix + text[se[478]:se[479]] + prefix + text[se[480]:se[481]] + prefix + text[se[482]:se[483]] + prefix + text[se[484]:se[485]] + prefix + text[se[486]:se[487]] + prefix + text[se[488]:se[489]] + prefix + text[se[490]:se[491]] + prefix + text[se[492]:se[493]] + prefix + text[se[494]:se[495]] + prefix + text[se[496]:se[497]] + prefix + text[se[498]:se[499]] + prefix + text[se[500]:se[501]] + prefix + text[se[502]:se[503]] + prefix + text[se[504]:se[505]] + prefix + text[se[506]:se[507]] + prefix + text[se[508]:se[509]] + prefix + text[se[510]:se[511]])
+			se = se[:0]
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	si := 0
+	for si+64 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]] + prefix + text[se[si+16]:se[si+17]] + prefix + text[se[si+18]:se[si+19]] + prefix + text[se[si+20]:se[si+21]] + prefix + text[se[si+22]:se[si+23]] + prefix + text[se[si+24]:se[si+25]] + prefix + text[se[si+26]:se[si+27]] + prefix + text[se[si+28]:se[si+29]] + prefix + text[se[si+30]:se[si+31]] + prefix + text[se[si+32]:se[si+33]] + prefix + text[se[si+34]:se[si+35]] + prefix + text[se[si+36]:se[si+37]] + prefix + text[se[si+38]:se[si+39]] + prefix + text[se[si+40]:se[si+41]] + prefix + text[se[si+42]:se[si+43]] + prefix + text[se[si+44]:se[si+45]] + prefix + text[se[si+46]:se[si+47]] + prefix + text[se[si+48]:se[si+49]] + prefix + text[se[si+50]:se[si+51]] + prefix + text[se[si+52]:se[si+53]] + prefix + text[se[si+54]:se[si+55]] + prefix + text[se[si+56]:se[si+57]] + prefix + text[se[si+58]:se[si+59]] + prefix + text[se[si+60]:se[si+61]] + prefix + text[se[si+62]:se[si+63]])
+		si = si + 64
+	}
+	for si+32 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]] + prefix + text[se[si+16]:se[si+17]] + prefix + text[se[si+18]:se[si+19]] + prefix + text[se[si+20]:se[si+21]] + prefix + text[se[si+22]:se[si+23]] + prefix + text[se[si+24]:se[si+25]] + prefix + text[se[si+26]:se[si+27]] + prefix + text[se[si+28]:se[si+29]] + prefix + text[se[si+30]:se[si+31]])
+		si = si + 32
+	}
+	for si+16 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]] + prefix + text[se[si+8]:se[si+9]] + prefix + text[se[si+10]:se[si+11]] + prefix + text[se[si+12]:se[si+13]] + prefix + text[se[si+14]:se[si+15]])
+		si = si + 16
+	}
+	for si+8 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]] + prefix + text[se[si+4]:se[si+5]] + prefix + text[se[si+6]:se[si+7]])
+		si = si + 8
+	}
+	for si+4 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]] + prefix + text[se[si+2]:se[si+3]])
+		si = si + 4
+	}
+	for si+2 <= len(se) {
+		os.Stdout.WriteString(prefix + text[se[si+0]:se[si+1]])
+		si = si + 2
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
+	}
+	return count
+}
+
+func scanN(text string, needle string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	// 57880 num-pairs print: se [ln, start, end] triples +
+	// strconv.Itoa chains fuse into the runtime num-pairs
+	// gather-write (itoa into stack buffers), replacing the
+	// fresh []byte itoa alloc + parts slots per match.
+	se := []int{}
+	ln := 1
+	lnPos := 0
+	pos := 0
+	needNL := false
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		for lnPos < start {
+			r2 := strings.Index(text[lnPos:], "\n")
+			if r2 < 0 {
+				lnPos = start
+			} else if lnPos+r2 < start {
+				ln = ln + 1
+				lnPos = lnPos + r2 + 1
+			} else {
+				lnPos = start
+			}
+		}
+		se = append(se, ln)
+		se = append(se, start)
+		if end < len(text) {
+			se = append(se, end+1)
+		} else {
+			se = append(se, end)
+			needNL = true
+		}
+		if len(se) == 768 {
+			os.Stdout.WriteString(strconv.Itoa(se[0]) + ":" + text[se[1]:se[2]] + strconv.Itoa(se[3]) + ":" + text[se[4]:se[5]] + strconv.Itoa(se[6]) + ":" + text[se[7]:se[8]] + strconv.Itoa(se[9]) + ":" + text[se[10]:se[11]] + strconv.Itoa(se[12]) + ":" + text[se[13]:se[14]] + strconv.Itoa(se[15]) + ":" + text[se[16]:se[17]] + strconv.Itoa(se[18]) + ":" + text[se[19]:se[20]] + strconv.Itoa(se[21]) + ":" + text[se[22]:se[23]] + strconv.Itoa(se[24]) + ":" + text[se[25]:se[26]] + strconv.Itoa(se[27]) + ":" + text[se[28]:se[29]] + strconv.Itoa(se[30]) + ":" + text[se[31]:se[32]] + strconv.Itoa(se[33]) + ":" + text[se[34]:se[35]] + strconv.Itoa(se[36]) + ":" + text[se[37]:se[38]] + strconv.Itoa(se[39]) + ":" + text[se[40]:se[41]] + strconv.Itoa(se[42]) + ":" + text[se[43]:se[44]] + strconv.Itoa(se[45]) + ":" + text[se[46]:se[47]] + strconv.Itoa(se[48]) + ":" + text[se[49]:se[50]] + strconv.Itoa(se[51]) + ":" + text[se[52]:se[53]] + strconv.Itoa(se[54]) + ":" + text[se[55]:se[56]] + strconv.Itoa(se[57]) + ":" + text[se[58]:se[59]] + strconv.Itoa(se[60]) + ":" + text[se[61]:se[62]] + strconv.Itoa(se[63]) + ":" + text[se[64]:se[65]] + strconv.Itoa(se[66]) + ":" + text[se[67]:se[68]] + strconv.Itoa(se[69]) + ":" + text[se[70]:se[71]] + strconv.Itoa(se[72]) + ":" + text[se[73]:se[74]] + strconv.Itoa(se[75]) + ":" + text[se[76]:se[77]] + strconv.Itoa(se[78]) + ":" + text[se[79]:se[80]] + strconv.Itoa(se[81]) + ":" + text[se[82]:se[83]] + strconv.Itoa(se[84]) + ":" + text[se[85]:se[86]] + strconv.Itoa(se[87]) + ":" + text[se[88]:se[89]] + strconv.Itoa(se[90]) + ":" + text[se[91]:se[92]] + strconv.Itoa(se[93]) + ":" + text[se[94]:se[95]] + strconv.Itoa(se[96]) + ":" + text[se[97]:se[98]] + strconv.Itoa(se[99]) + ":" + text[se[100]:se[101]] + strconv.Itoa(se[102]) + ":" + text[se[103]:se[104]] + strconv.Itoa(se[105]) + ":" + text[se[106]:se[107]] + strconv.Itoa(se[108]) + ":" + text[se[109]:se[110]] + strconv.Itoa(se[111]) + ":" + text[se[112]:se[113]] + strconv.Itoa(se[114]) + ":" + text[se[115]:se[116]] + strconv.Itoa(se[117]) + ":" + text[se[118]:se[119]] + strconv.Itoa(se[120]) + ":" + text[se[121]:se[122]] + strconv.Itoa(se[123]) + ":" + text[se[124]:se[125]] + strconv.Itoa(se[126]) + ":" + text[se[127]:se[128]] + strconv.Itoa(se[129]) + ":" + text[se[130]:se[131]] + strconv.Itoa(se[132]) + ":" + text[se[133]:se[134]] + strconv.Itoa(se[135]) + ":" + text[se[136]:se[137]] + strconv.Itoa(se[138]) + ":" + text[se[139]:se[140]] + strconv.Itoa(se[141]) + ":" + text[se[142]:se[143]] + strconv.Itoa(se[144]) + ":" + text[se[145]:se[146]] + strconv.Itoa(se[147]) + ":" + text[se[148]:se[149]] + strconv.Itoa(se[150]) + ":" + text[se[151]:se[152]] + strconv.Itoa(se[153]) + ":" + text[se[154]:se[155]] + strconv.Itoa(se[156]) + ":" + text[se[157]:se[158]] + strconv.Itoa(se[159]) + ":" + text[se[160]:se[161]] + strconv.Itoa(se[162]) + ":" + text[se[163]:se[164]] + strconv.Itoa(se[165]) + ":" + text[se[166]:se[167]] + strconv.Itoa(se[168]) + ":" + text[se[169]:se[170]] + strconv.Itoa(se[171]) + ":" + text[se[172]:se[173]] + strconv.Itoa(se[174]) + ":" + text[se[175]:se[176]] + strconv.Itoa(se[177]) + ":" + text[se[178]:se[179]] + strconv.Itoa(se[180]) + ":" + text[se[181]:se[182]] + strconv.Itoa(se[183]) + ":" + text[se[184]:se[185]] + strconv.Itoa(se[186]) + ":" + text[se[187]:se[188]] + strconv.Itoa(se[189]) + ":" + text[se[190]:se[191]] + strconv.Itoa(se[192]) + ":" + text[se[193]:se[194]] + strconv.Itoa(se[195]) + ":" + text[se[196]:se[197]] + strconv.Itoa(se[198]) + ":" + text[se[199]:se[200]] + strconv.Itoa(se[201]) + ":" + text[se[202]:se[203]] + strconv.Itoa(se[204]) + ":" + text[se[205]:se[206]] + strconv.Itoa(se[207]) + ":" + text[se[208]:se[209]] + strconv.Itoa(se[210]) + ":" + text[se[211]:se[212]] + strconv.Itoa(se[213]) + ":" + text[se[214]:se[215]] + strconv.Itoa(se[216]) + ":" + text[se[217]:se[218]] + strconv.Itoa(se[219]) + ":" + text[se[220]:se[221]] + strconv.Itoa(se[222]) + ":" + text[se[223]:se[224]] + strconv.Itoa(se[225]) + ":" + text[se[226]:se[227]] + strconv.Itoa(se[228]) + ":" + text[se[229]:se[230]] + strconv.Itoa(se[231]) + ":" + text[se[232]:se[233]] + strconv.Itoa(se[234]) + ":" + text[se[235]:se[236]] + strconv.Itoa(se[237]) + ":" + text[se[238]:se[239]] + strconv.Itoa(se[240]) + ":" + text[se[241]:se[242]] + strconv.Itoa(se[243]) + ":" + text[se[244]:se[245]] + strconv.Itoa(se[246]) + ":" + text[se[247]:se[248]] + strconv.Itoa(se[249]) + ":" + text[se[250]:se[251]] + strconv.Itoa(se[252]) + ":" + text[se[253]:se[254]] + strconv.Itoa(se[255]) + ":" + text[se[256]:se[257]] + strconv.Itoa(se[258]) + ":" + text[se[259]:se[260]] + strconv.Itoa(se[261]) + ":" + text[se[262]:se[263]] + strconv.Itoa(se[264]) + ":" + text[se[265]:se[266]] + strconv.Itoa(se[267]) + ":" + text[se[268]:se[269]] + strconv.Itoa(se[270]) + ":" + text[se[271]:se[272]] + strconv.Itoa(se[273]) + ":" + text[se[274]:se[275]] + strconv.Itoa(se[276]) + ":" + text[se[277]:se[278]] + strconv.Itoa(se[279]) + ":" + text[se[280]:se[281]] + strconv.Itoa(se[282]) + ":" + text[se[283]:se[284]] + strconv.Itoa(se[285]) + ":" + text[se[286]:se[287]] + strconv.Itoa(se[288]) + ":" + text[se[289]:se[290]] + strconv.Itoa(se[291]) + ":" + text[se[292]:se[293]] + strconv.Itoa(se[294]) + ":" + text[se[295]:se[296]] + strconv.Itoa(se[297]) + ":" + text[se[298]:se[299]] + strconv.Itoa(se[300]) + ":" + text[se[301]:se[302]] + strconv.Itoa(se[303]) + ":" + text[se[304]:se[305]] + strconv.Itoa(se[306]) + ":" + text[se[307]:se[308]] + strconv.Itoa(se[309]) + ":" + text[se[310]:se[311]] + strconv.Itoa(se[312]) + ":" + text[se[313]:se[314]] + strconv.Itoa(se[315]) + ":" + text[se[316]:se[317]] + strconv.Itoa(se[318]) + ":" + text[se[319]:se[320]] + strconv.Itoa(se[321]) + ":" + text[se[322]:se[323]] + strconv.Itoa(se[324]) + ":" + text[se[325]:se[326]] + strconv.Itoa(se[327]) + ":" + text[se[328]:se[329]] + strconv.Itoa(se[330]) + ":" + text[se[331]:se[332]] + strconv.Itoa(se[333]) + ":" + text[se[334]:se[335]] + strconv.Itoa(se[336]) + ":" + text[se[337]:se[338]] + strconv.Itoa(se[339]) + ":" + text[se[340]:se[341]] + strconv.Itoa(se[342]) + ":" + text[se[343]:se[344]] + strconv.Itoa(se[345]) + ":" + text[se[346]:se[347]] + strconv.Itoa(se[348]) + ":" + text[se[349]:se[350]] + strconv.Itoa(se[351]) + ":" + text[se[352]:se[353]] + strconv.Itoa(se[354]) + ":" + text[se[355]:se[356]] + strconv.Itoa(se[357]) + ":" + text[se[358]:se[359]] + strconv.Itoa(se[360]) + ":" + text[se[361]:se[362]] + strconv.Itoa(se[363]) + ":" + text[se[364]:se[365]] + strconv.Itoa(se[366]) + ":" + text[se[367]:se[368]] + strconv.Itoa(se[369]) + ":" + text[se[370]:se[371]] + strconv.Itoa(se[372]) + ":" + text[se[373]:se[374]] + strconv.Itoa(se[375]) + ":" + text[se[376]:se[377]] + strconv.Itoa(se[378]) + ":" + text[se[379]:se[380]] + strconv.Itoa(se[381]) + ":" + text[se[382]:se[383]] + strconv.Itoa(se[384]) + ":" + text[se[385]:se[386]] + strconv.Itoa(se[387]) + ":" + text[se[388]:se[389]] + strconv.Itoa(se[390]) + ":" + text[se[391]:se[392]] + strconv.Itoa(se[393]) + ":" + text[se[394]:se[395]] + strconv.Itoa(se[396]) + ":" + text[se[397]:se[398]] + strconv.Itoa(se[399]) + ":" + text[se[400]:se[401]] + strconv.Itoa(se[402]) + ":" + text[se[403]:se[404]] + strconv.Itoa(se[405]) + ":" + text[se[406]:se[407]] + strconv.Itoa(se[408]) + ":" + text[se[409]:se[410]] + strconv.Itoa(se[411]) + ":" + text[se[412]:se[413]] + strconv.Itoa(se[414]) + ":" + text[se[415]:se[416]] + strconv.Itoa(se[417]) + ":" + text[se[418]:se[419]] + strconv.Itoa(se[420]) + ":" + text[se[421]:se[422]] + strconv.Itoa(se[423]) + ":" + text[se[424]:se[425]] + strconv.Itoa(se[426]) + ":" + text[se[427]:se[428]] + strconv.Itoa(se[429]) + ":" + text[se[430]:se[431]] + strconv.Itoa(se[432]) + ":" + text[se[433]:se[434]] + strconv.Itoa(se[435]) + ":" + text[se[436]:se[437]] + strconv.Itoa(se[438]) + ":" + text[se[439]:se[440]] + strconv.Itoa(se[441]) + ":" + text[se[442]:se[443]] + strconv.Itoa(se[444]) + ":" + text[se[445]:se[446]] + strconv.Itoa(se[447]) + ":" + text[se[448]:se[449]] + strconv.Itoa(se[450]) + ":" + text[se[451]:se[452]] + strconv.Itoa(se[453]) + ":" + text[se[454]:se[455]] + strconv.Itoa(se[456]) + ":" + text[se[457]:se[458]] + strconv.Itoa(se[459]) + ":" + text[se[460]:se[461]] + strconv.Itoa(se[462]) + ":" + text[se[463]:se[464]] + strconv.Itoa(se[465]) + ":" + text[se[466]:se[467]] + strconv.Itoa(se[468]) + ":" + text[se[469]:se[470]] + strconv.Itoa(se[471]) + ":" + text[se[472]:se[473]] + strconv.Itoa(se[474]) + ":" + text[se[475]:se[476]] + strconv.Itoa(se[477]) + ":" + text[se[478]:se[479]] + strconv.Itoa(se[480]) + ":" + text[se[481]:se[482]] + strconv.Itoa(se[483]) + ":" + text[se[484]:se[485]] + strconv.Itoa(se[486]) + ":" + text[se[487]:se[488]] + strconv.Itoa(se[489]) + ":" + text[se[490]:se[491]] + strconv.Itoa(se[492]) + ":" + text[se[493]:se[494]] + strconv.Itoa(se[495]) + ":" + text[se[496]:se[497]] + strconv.Itoa(se[498]) + ":" + text[se[499]:se[500]] + strconv.Itoa(se[501]) + ":" + text[se[502]:se[503]] + strconv.Itoa(se[504]) + ":" + text[se[505]:se[506]] + strconv.Itoa(se[507]) + ":" + text[se[508]:se[509]] + strconv.Itoa(se[510]) + ":" + text[se[511]:se[512]] + strconv.Itoa(se[513]) + ":" + text[se[514]:se[515]] + strconv.Itoa(se[516]) + ":" + text[se[517]:se[518]] + strconv.Itoa(se[519]) + ":" + text[se[520]:se[521]] + strconv.Itoa(se[522]) + ":" + text[se[523]:se[524]] + strconv.Itoa(se[525]) + ":" + text[se[526]:se[527]] + strconv.Itoa(se[528]) + ":" + text[se[529]:se[530]] + strconv.Itoa(se[531]) + ":" + text[se[532]:se[533]] + strconv.Itoa(se[534]) + ":" + text[se[535]:se[536]] + strconv.Itoa(se[537]) + ":" + text[se[538]:se[539]] + strconv.Itoa(se[540]) + ":" + text[se[541]:se[542]] + strconv.Itoa(se[543]) + ":" + text[se[544]:se[545]] + strconv.Itoa(se[546]) + ":" + text[se[547]:se[548]] + strconv.Itoa(se[549]) + ":" + text[se[550]:se[551]] + strconv.Itoa(se[552]) + ":" + text[se[553]:se[554]] + strconv.Itoa(se[555]) + ":" + text[se[556]:se[557]] + strconv.Itoa(se[558]) + ":" + text[se[559]:se[560]] + strconv.Itoa(se[561]) + ":" + text[se[562]:se[563]] + strconv.Itoa(se[564]) + ":" + text[se[565]:se[566]] + strconv.Itoa(se[567]) + ":" + text[se[568]:se[569]] + strconv.Itoa(se[570]) + ":" + text[se[571]:se[572]] + strconv.Itoa(se[573]) + ":" + text[se[574]:se[575]] + strconv.Itoa(se[576]) + ":" + text[se[577]:se[578]] + strconv.Itoa(se[579]) + ":" + text[se[580]:se[581]] + strconv.Itoa(se[582]) + ":" + text[se[583]:se[584]] + strconv.Itoa(se[585]) + ":" + text[se[586]:se[587]] + strconv.Itoa(se[588]) + ":" + text[se[589]:se[590]] + strconv.Itoa(se[591]) + ":" + text[se[592]:se[593]] + strconv.Itoa(se[594]) + ":" + text[se[595]:se[596]] + strconv.Itoa(se[597]) + ":" + text[se[598]:se[599]] + strconv.Itoa(se[600]) + ":" + text[se[601]:se[602]] + strconv.Itoa(se[603]) + ":" + text[se[604]:se[605]] + strconv.Itoa(se[606]) + ":" + text[se[607]:se[608]] + strconv.Itoa(se[609]) + ":" + text[se[610]:se[611]] + strconv.Itoa(se[612]) + ":" + text[se[613]:se[614]] + strconv.Itoa(se[615]) + ":" + text[se[616]:se[617]] + strconv.Itoa(se[618]) + ":" + text[se[619]:se[620]] + strconv.Itoa(se[621]) + ":" + text[se[622]:se[623]] + strconv.Itoa(se[624]) + ":" + text[se[625]:se[626]] + strconv.Itoa(se[627]) + ":" + text[se[628]:se[629]] + strconv.Itoa(se[630]) + ":" + text[se[631]:se[632]] + strconv.Itoa(se[633]) + ":" + text[se[634]:se[635]] + strconv.Itoa(se[636]) + ":" + text[se[637]:se[638]] + strconv.Itoa(se[639]) + ":" + text[se[640]:se[641]] + strconv.Itoa(se[642]) + ":" + text[se[643]:se[644]] + strconv.Itoa(se[645]) + ":" + text[se[646]:se[647]] + strconv.Itoa(se[648]) + ":" + text[se[649]:se[650]] + strconv.Itoa(se[651]) + ":" + text[se[652]:se[653]] + strconv.Itoa(se[654]) + ":" + text[se[655]:se[656]] + strconv.Itoa(se[657]) + ":" + text[se[658]:se[659]] + strconv.Itoa(se[660]) + ":" + text[se[661]:se[662]] + strconv.Itoa(se[663]) + ":" + text[se[664]:se[665]] + strconv.Itoa(se[666]) + ":" + text[se[667]:se[668]] + strconv.Itoa(se[669]) + ":" + text[se[670]:se[671]] + strconv.Itoa(se[672]) + ":" + text[se[673]:se[674]] + strconv.Itoa(se[675]) + ":" + text[se[676]:se[677]] + strconv.Itoa(se[678]) + ":" + text[se[679]:se[680]] + strconv.Itoa(se[681]) + ":" + text[se[682]:se[683]] + strconv.Itoa(se[684]) + ":" + text[se[685]:se[686]] + strconv.Itoa(se[687]) + ":" + text[se[688]:se[689]] + strconv.Itoa(se[690]) + ":" + text[se[691]:se[692]] + strconv.Itoa(se[693]) + ":" + text[se[694]:se[695]] + strconv.Itoa(se[696]) + ":" + text[se[697]:se[698]] + strconv.Itoa(se[699]) + ":" + text[se[700]:se[701]] + strconv.Itoa(se[702]) + ":" + text[se[703]:se[704]] + strconv.Itoa(se[705]) + ":" + text[se[706]:se[707]] + strconv.Itoa(se[708]) + ":" + text[se[709]:se[710]] + strconv.Itoa(se[711]) + ":" + text[se[712]:se[713]] + strconv.Itoa(se[714]) + ":" + text[se[715]:se[716]] + strconv.Itoa(se[717]) + ":" + text[se[718]:se[719]] + strconv.Itoa(se[720]) + ":" + text[se[721]:se[722]] + strconv.Itoa(se[723]) + ":" + text[se[724]:se[725]] + strconv.Itoa(se[726]) + ":" + text[se[727]:se[728]] + strconv.Itoa(se[729]) + ":" + text[se[730]:se[731]] + strconv.Itoa(se[732]) + ":" + text[se[733]:se[734]] + strconv.Itoa(se[735]) + ":" + text[se[736]:se[737]] + strconv.Itoa(se[738]) + ":" + text[se[739]:se[740]] + strconv.Itoa(se[741]) + ":" + text[se[742]:se[743]] + strconv.Itoa(se[744]) + ":" + text[se[745]:se[746]] + strconv.Itoa(se[747]) + ":" + text[se[748]:se[749]] + strconv.Itoa(se[750]) + ":" + text[se[751]:se[752]] + strconv.Itoa(se[753]) + ":" + text[se[754]:se[755]] + strconv.Itoa(se[756]) + ":" + text[se[757]:se[758]] + strconv.Itoa(se[759]) + ":" + text[se[760]:se[761]] + strconv.Itoa(se[762]) + ":" + text[se[763]:se[764]] + strconv.Itoa(se[765]) + ":" + text[se[766]:se[767]])
+			se = se[:0]
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	si := 0
+	for si+384 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]] + strconv.Itoa(se[si+96]) + ":" + text[se[si+97]:se[si+98]] + strconv.Itoa(se[si+99]) + ":" + text[se[si+100]:se[si+101]] + strconv.Itoa(se[si+102]) + ":" + text[se[si+103]:se[si+104]] + strconv.Itoa(se[si+105]) + ":" + text[se[si+106]:se[si+107]] + strconv.Itoa(se[si+108]) + ":" + text[se[si+109]:se[si+110]] + strconv.Itoa(se[si+111]) + ":" + text[se[si+112]:se[si+113]] + strconv.Itoa(se[si+114]) + ":" + text[se[si+115]:se[si+116]] + strconv.Itoa(se[si+117]) + ":" + text[se[si+118]:se[si+119]] + strconv.Itoa(se[si+120]) + ":" + text[se[si+121]:se[si+122]] + strconv.Itoa(se[si+123]) + ":" + text[se[si+124]:se[si+125]] + strconv.Itoa(se[si+126]) + ":" + text[se[si+127]:se[si+128]] + strconv.Itoa(se[si+129]) + ":" + text[se[si+130]:se[si+131]] + strconv.Itoa(se[si+132]) + ":" + text[se[si+133]:se[si+134]] + strconv.Itoa(se[si+135]) + ":" + text[se[si+136]:se[si+137]] + strconv.Itoa(se[si+138]) + ":" + text[se[si+139]:se[si+140]] + strconv.Itoa(se[si+141]) + ":" + text[se[si+142]:se[si+143]] + strconv.Itoa(se[si+144]) + ":" + text[se[si+145]:se[si+146]] + strconv.Itoa(se[si+147]) + ":" + text[se[si+148]:se[si+149]] + strconv.Itoa(se[si+150]) + ":" + text[se[si+151]:se[si+152]] + strconv.Itoa(se[si+153]) + ":" + text[se[si+154]:se[si+155]] + strconv.Itoa(se[si+156]) + ":" + text[se[si+157]:se[si+158]] + strconv.Itoa(se[si+159]) + ":" + text[se[si+160]:se[si+161]] + strconv.Itoa(se[si+162]) + ":" + text[se[si+163]:se[si+164]] + strconv.Itoa(se[si+165]) + ":" + text[se[si+166]:se[si+167]] + strconv.Itoa(se[si+168]) + ":" + text[se[si+169]:se[si+170]] + strconv.Itoa(se[si+171]) + ":" + text[se[si+172]:se[si+173]] + strconv.Itoa(se[si+174]) + ":" + text[se[si+175]:se[si+176]] + strconv.Itoa(se[si+177]) + ":" + text[se[si+178]:se[si+179]] + strconv.Itoa(se[si+180]) + ":" + text[se[si+181]:se[si+182]] + strconv.Itoa(se[si+183]) + ":" + text[se[si+184]:se[si+185]] + strconv.Itoa(se[si+186]) + ":" + text[se[si+187]:se[si+188]] + strconv.Itoa(se[si+189]) + ":" + text[se[si+190]:se[si+191]] + strconv.Itoa(se[si+192]) + ":" + text[se[si+193]:se[si+194]] + strconv.Itoa(se[si+195]) + ":" + text[se[si+196]:se[si+197]] + strconv.Itoa(se[si+198]) + ":" + text[se[si+199]:se[si+200]] + strconv.Itoa(se[si+201]) + ":" + text[se[si+202]:se[si+203]] + strconv.Itoa(se[si+204]) + ":" + text[se[si+205]:se[si+206]] + strconv.Itoa(se[si+207]) + ":" + text[se[si+208]:se[si+209]] + strconv.Itoa(se[si+210]) + ":" + text[se[si+211]:se[si+212]] + strconv.Itoa(se[si+213]) + ":" + text[se[si+214]:se[si+215]] + strconv.Itoa(se[si+216]) + ":" + text[se[si+217]:se[si+218]] + strconv.Itoa(se[si+219]) + ":" + text[se[si+220]:se[si+221]] + strconv.Itoa(se[si+222]) + ":" + text[se[si+223]:se[si+224]] + strconv.Itoa(se[si+225]) + ":" + text[se[si+226]:se[si+227]] + strconv.Itoa(se[si+228]) + ":" + text[se[si+229]:se[si+230]] + strconv.Itoa(se[si+231]) + ":" + text[se[si+232]:se[si+233]] + strconv.Itoa(se[si+234]) + ":" + text[se[si+235]:se[si+236]] + strconv.Itoa(se[si+237]) + ":" + text[se[si+238]:se[si+239]] + strconv.Itoa(se[si+240]) + ":" + text[se[si+241]:se[si+242]] + strconv.Itoa(se[si+243]) + ":" + text[se[si+244]:se[si+245]] + strconv.Itoa(se[si+246]) + ":" + text[se[si+247]:se[si+248]] + strconv.Itoa(se[si+249]) + ":" + text[se[si+250]:se[si+251]] + strconv.Itoa(se[si+252]) + ":" + text[se[si+253]:se[si+254]] + strconv.Itoa(se[si+255]) + ":" + text[se[si+256]:se[si+257]] + strconv.Itoa(se[si+258]) + ":" + text[se[si+259]:se[si+260]] + strconv.Itoa(se[si+261]) + ":" + text[se[si+262]:se[si+263]] + strconv.Itoa(se[si+264]) + ":" + text[se[si+265]:se[si+266]] + strconv.Itoa(se[si+267]) + ":" + text[se[si+268]:se[si+269]] + strconv.Itoa(se[si+270]) + ":" + text[se[si+271]:se[si+272]] + strconv.Itoa(se[si+273]) + ":" + text[se[si+274]:se[si+275]] + strconv.Itoa(se[si+276]) + ":" + text[se[si+277]:se[si+278]] + strconv.Itoa(se[si+279]) + ":" + text[se[si+280]:se[si+281]] + strconv.Itoa(se[si+282]) + ":" + text[se[si+283]:se[si+284]] + strconv.Itoa(se[si+285]) + ":" + text[se[si+286]:se[si+287]] + strconv.Itoa(se[si+288]) + ":" + text[se[si+289]:se[si+290]] + strconv.Itoa(se[si+291]) + ":" + text[se[si+292]:se[si+293]] + strconv.Itoa(se[si+294]) + ":" + text[se[si+295]:se[si+296]] + strconv.Itoa(se[si+297]) + ":" + text[se[si+298]:se[si+299]] + strconv.Itoa(se[si+300]) + ":" + text[se[si+301]:se[si+302]] + strconv.Itoa(se[si+303]) + ":" + text[se[si+304]:se[si+305]] + strconv.Itoa(se[si+306]) + ":" + text[se[si+307]:se[si+308]] + strconv.Itoa(se[si+309]) + ":" + text[se[si+310]:se[si+311]] + strconv.Itoa(se[si+312]) + ":" + text[se[si+313]:se[si+314]] + strconv.Itoa(se[si+315]) + ":" + text[se[si+316]:se[si+317]] + strconv.Itoa(se[si+318]) + ":" + text[se[si+319]:se[si+320]] + strconv.Itoa(se[si+321]) + ":" + text[se[si+322]:se[si+323]] + strconv.Itoa(se[si+324]) + ":" + text[se[si+325]:se[si+326]] + strconv.Itoa(se[si+327]) + ":" + text[se[si+328]:se[si+329]] + strconv.Itoa(se[si+330]) + ":" + text[se[si+331]:se[si+332]] + strconv.Itoa(se[si+333]) + ":" + text[se[si+334]:se[si+335]] + strconv.Itoa(se[si+336]) + ":" + text[se[si+337]:se[si+338]] + strconv.Itoa(se[si+339]) + ":" + text[se[si+340]:se[si+341]] + strconv.Itoa(se[si+342]) + ":" + text[se[si+343]:se[si+344]] + strconv.Itoa(se[si+345]) + ":" + text[se[si+346]:se[si+347]] + strconv.Itoa(se[si+348]) + ":" + text[se[si+349]:se[si+350]] + strconv.Itoa(se[si+351]) + ":" + text[se[si+352]:se[si+353]] + strconv.Itoa(se[si+354]) + ":" + text[se[si+355]:se[si+356]] + strconv.Itoa(se[si+357]) + ":" + text[se[si+358]:se[si+359]] + strconv.Itoa(se[si+360]) + ":" + text[se[si+361]:se[si+362]] + strconv.Itoa(se[si+363]) + ":" + text[se[si+364]:se[si+365]] + strconv.Itoa(se[si+366]) + ":" + text[se[si+367]:se[si+368]] + strconv.Itoa(se[si+369]) + ":" + text[se[si+370]:se[si+371]] + strconv.Itoa(se[si+372]) + ":" + text[se[si+373]:se[si+374]] + strconv.Itoa(se[si+375]) + ":" + text[se[si+376]:se[si+377]] + strconv.Itoa(se[si+378]) + ":" + text[se[si+379]:se[si+380]] + strconv.Itoa(se[si+381]) + ":" + text[se[si+382]:se[si+383]])
+		si = si + 384
+	}
+	for si+192 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]] + strconv.Itoa(se[si+96]) + ":" + text[se[si+97]:se[si+98]] + strconv.Itoa(se[si+99]) + ":" + text[se[si+100]:se[si+101]] + strconv.Itoa(se[si+102]) + ":" + text[se[si+103]:se[si+104]] + strconv.Itoa(se[si+105]) + ":" + text[se[si+106]:se[si+107]] + strconv.Itoa(se[si+108]) + ":" + text[se[si+109]:se[si+110]] + strconv.Itoa(se[si+111]) + ":" + text[se[si+112]:se[si+113]] + strconv.Itoa(se[si+114]) + ":" + text[se[si+115]:se[si+116]] + strconv.Itoa(se[si+117]) + ":" + text[se[si+118]:se[si+119]] + strconv.Itoa(se[si+120]) + ":" + text[se[si+121]:se[si+122]] + strconv.Itoa(se[si+123]) + ":" + text[se[si+124]:se[si+125]] + strconv.Itoa(se[si+126]) + ":" + text[se[si+127]:se[si+128]] + strconv.Itoa(se[si+129]) + ":" + text[se[si+130]:se[si+131]] + strconv.Itoa(se[si+132]) + ":" + text[se[si+133]:se[si+134]] + strconv.Itoa(se[si+135]) + ":" + text[se[si+136]:se[si+137]] + strconv.Itoa(se[si+138]) + ":" + text[se[si+139]:se[si+140]] + strconv.Itoa(se[si+141]) + ":" + text[se[si+142]:se[si+143]] + strconv.Itoa(se[si+144]) + ":" + text[se[si+145]:se[si+146]] + strconv.Itoa(se[si+147]) + ":" + text[se[si+148]:se[si+149]] + strconv.Itoa(se[si+150]) + ":" + text[se[si+151]:se[si+152]] + strconv.Itoa(se[si+153]) + ":" + text[se[si+154]:se[si+155]] + strconv.Itoa(se[si+156]) + ":" + text[se[si+157]:se[si+158]] + strconv.Itoa(se[si+159]) + ":" + text[se[si+160]:se[si+161]] + strconv.Itoa(se[si+162]) + ":" + text[se[si+163]:se[si+164]] + strconv.Itoa(se[si+165]) + ":" + text[se[si+166]:se[si+167]] + strconv.Itoa(se[si+168]) + ":" + text[se[si+169]:se[si+170]] + strconv.Itoa(se[si+171]) + ":" + text[se[si+172]:se[si+173]] + strconv.Itoa(se[si+174]) + ":" + text[se[si+175]:se[si+176]] + strconv.Itoa(se[si+177]) + ":" + text[se[si+178]:se[si+179]] + strconv.Itoa(se[si+180]) + ":" + text[se[si+181]:se[si+182]] + strconv.Itoa(se[si+183]) + ":" + text[se[si+184]:se[si+185]] + strconv.Itoa(se[si+186]) + ":" + text[se[si+187]:se[si+188]] + strconv.Itoa(se[si+189]) + ":" + text[se[si+190]:se[si+191]])
+		si = si + 192
+	}
+	for si+96 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]])
+		si = si + 96
+	}
+	for si+48 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]])
+		si = si + 48
+	}
+	for si+24 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]])
+		si = si + 24
+	}
+	for si+12 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]])
+		si = si + 12
+	}
+	for si+6 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]])
+		si = si + 6
+	}
+	for si+3 <= len(se) {
+		os.Stdout.WriteString(strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]])
+		si = si + 3
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
+	}
+	return count
+}
+
+
+func scanNMulti(text string, needle string, prefix string, flagI bool) int {
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	// 57880 num-pairs print: se [ln, start, end] triples +
+	// strconv.Itoa chains fuse into the runtime num-pairs
+	// gather-write (itoa into stack buffers), replacing the
+	// fresh []byte itoa alloc + parts slots per match.
+	se := []int{}
+	ln := 1
+	lnPos := 0
+	pos := 0
+	needNL := false
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		for lnPos < start {
+			r2 := strings.Index(text[lnPos:], "\n")
+			if r2 < 0 {
+				lnPos = start
+			} else if lnPos+r2 < start {
+				ln = ln + 1
+				lnPos = lnPos + r2 + 1
+			} else {
+				lnPos = start
+			}
+		}
+		se = append(se, ln)
+		se = append(se, start)
+		if end < len(text) {
+			se = append(se, end+1)
+		} else {
+			se = append(se, end)
+			needNL = true
+		}
+		if len(se) == 768 {
+			os.Stdout.WriteString(prefix + strconv.Itoa(se[0]) + ":" + text[se[1]:se[2]] + prefix + strconv.Itoa(se[3]) + ":" + text[se[4]:se[5]] + prefix + strconv.Itoa(se[6]) + ":" + text[se[7]:se[8]] + prefix + strconv.Itoa(se[9]) + ":" + text[se[10]:se[11]] + prefix + strconv.Itoa(se[12]) + ":" + text[se[13]:se[14]] + prefix + strconv.Itoa(se[15]) + ":" + text[se[16]:se[17]] + prefix + strconv.Itoa(se[18]) + ":" + text[se[19]:se[20]] + prefix + strconv.Itoa(se[21]) + ":" + text[se[22]:se[23]] + prefix + strconv.Itoa(se[24]) + ":" + text[se[25]:se[26]] + prefix + strconv.Itoa(se[27]) + ":" + text[se[28]:se[29]] + prefix + strconv.Itoa(se[30]) + ":" + text[se[31]:se[32]] + prefix + strconv.Itoa(se[33]) + ":" + text[se[34]:se[35]] + prefix + strconv.Itoa(se[36]) + ":" + text[se[37]:se[38]] + prefix + strconv.Itoa(se[39]) + ":" + text[se[40]:se[41]] + prefix + strconv.Itoa(se[42]) + ":" + text[se[43]:se[44]] + prefix + strconv.Itoa(se[45]) + ":" + text[se[46]:se[47]] + prefix + strconv.Itoa(se[48]) + ":" + text[se[49]:se[50]] + prefix + strconv.Itoa(se[51]) + ":" + text[se[52]:se[53]] + prefix + strconv.Itoa(se[54]) + ":" + text[se[55]:se[56]] + prefix + strconv.Itoa(se[57]) + ":" + text[se[58]:se[59]] + prefix + strconv.Itoa(se[60]) + ":" + text[se[61]:se[62]] + prefix + strconv.Itoa(se[63]) + ":" + text[se[64]:se[65]] + prefix + strconv.Itoa(se[66]) + ":" + text[se[67]:se[68]] + prefix + strconv.Itoa(se[69]) + ":" + text[se[70]:se[71]] + prefix + strconv.Itoa(se[72]) + ":" + text[se[73]:se[74]] + prefix + strconv.Itoa(se[75]) + ":" + text[se[76]:se[77]] + prefix + strconv.Itoa(se[78]) + ":" + text[se[79]:se[80]] + prefix + strconv.Itoa(se[81]) + ":" + text[se[82]:se[83]] + prefix + strconv.Itoa(se[84]) + ":" + text[se[85]:se[86]] + prefix + strconv.Itoa(se[87]) + ":" + text[se[88]:se[89]] + prefix + strconv.Itoa(se[90]) + ":" + text[se[91]:se[92]] + prefix + strconv.Itoa(se[93]) + ":" + text[se[94]:se[95]] + prefix + strconv.Itoa(se[96]) + ":" + text[se[97]:se[98]] + prefix + strconv.Itoa(se[99]) + ":" + text[se[100]:se[101]] + prefix + strconv.Itoa(se[102]) + ":" + text[se[103]:se[104]] + prefix + strconv.Itoa(se[105]) + ":" + text[se[106]:se[107]] + prefix + strconv.Itoa(se[108]) + ":" + text[se[109]:se[110]] + prefix + strconv.Itoa(se[111]) + ":" + text[se[112]:se[113]] + prefix + strconv.Itoa(se[114]) + ":" + text[se[115]:se[116]] + prefix + strconv.Itoa(se[117]) + ":" + text[se[118]:se[119]] + prefix + strconv.Itoa(se[120]) + ":" + text[se[121]:se[122]] + prefix + strconv.Itoa(se[123]) + ":" + text[se[124]:se[125]] + prefix + strconv.Itoa(se[126]) + ":" + text[se[127]:se[128]] + prefix + strconv.Itoa(se[129]) + ":" + text[se[130]:se[131]] + prefix + strconv.Itoa(se[132]) + ":" + text[se[133]:se[134]] + prefix + strconv.Itoa(se[135]) + ":" + text[se[136]:se[137]] + prefix + strconv.Itoa(se[138]) + ":" + text[se[139]:se[140]] + prefix + strconv.Itoa(se[141]) + ":" + text[se[142]:se[143]] + prefix + strconv.Itoa(se[144]) + ":" + text[se[145]:se[146]] + prefix + strconv.Itoa(se[147]) + ":" + text[se[148]:se[149]] + prefix + strconv.Itoa(se[150]) + ":" + text[se[151]:se[152]] + prefix + strconv.Itoa(se[153]) + ":" + text[se[154]:se[155]] + prefix + strconv.Itoa(se[156]) + ":" + text[se[157]:se[158]] + prefix + strconv.Itoa(se[159]) + ":" + text[se[160]:se[161]] + prefix + strconv.Itoa(se[162]) + ":" + text[se[163]:se[164]] + prefix + strconv.Itoa(se[165]) + ":" + text[se[166]:se[167]] + prefix + strconv.Itoa(se[168]) + ":" + text[se[169]:se[170]] + prefix + strconv.Itoa(se[171]) + ":" + text[se[172]:se[173]] + prefix + strconv.Itoa(se[174]) + ":" + text[se[175]:se[176]] + prefix + strconv.Itoa(se[177]) + ":" + text[se[178]:se[179]] + prefix + strconv.Itoa(se[180]) + ":" + text[se[181]:se[182]] + prefix + strconv.Itoa(se[183]) + ":" + text[se[184]:se[185]] + prefix + strconv.Itoa(se[186]) + ":" + text[se[187]:se[188]] + prefix + strconv.Itoa(se[189]) + ":" + text[se[190]:se[191]] + prefix + strconv.Itoa(se[192]) + ":" + text[se[193]:se[194]] + prefix + strconv.Itoa(se[195]) + ":" + text[se[196]:se[197]] + prefix + strconv.Itoa(se[198]) + ":" + text[se[199]:se[200]] + prefix + strconv.Itoa(se[201]) + ":" + text[se[202]:se[203]] + prefix + strconv.Itoa(se[204]) + ":" + text[se[205]:se[206]] + prefix + strconv.Itoa(se[207]) + ":" + text[se[208]:se[209]] + prefix + strconv.Itoa(se[210]) + ":" + text[se[211]:se[212]] + prefix + strconv.Itoa(se[213]) + ":" + text[se[214]:se[215]] + prefix + strconv.Itoa(se[216]) + ":" + text[se[217]:se[218]] + prefix + strconv.Itoa(se[219]) + ":" + text[se[220]:se[221]] + prefix + strconv.Itoa(se[222]) + ":" + text[se[223]:se[224]] + prefix + strconv.Itoa(se[225]) + ":" + text[se[226]:se[227]] + prefix + strconv.Itoa(se[228]) + ":" + text[se[229]:se[230]] + prefix + strconv.Itoa(se[231]) + ":" + text[se[232]:se[233]] + prefix + strconv.Itoa(se[234]) + ":" + text[se[235]:se[236]] + prefix + strconv.Itoa(se[237]) + ":" + text[se[238]:se[239]] + prefix + strconv.Itoa(se[240]) + ":" + text[se[241]:se[242]] + prefix + strconv.Itoa(se[243]) + ":" + text[se[244]:se[245]] + prefix + strconv.Itoa(se[246]) + ":" + text[se[247]:se[248]] + prefix + strconv.Itoa(se[249]) + ":" + text[se[250]:se[251]] + prefix + strconv.Itoa(se[252]) + ":" + text[se[253]:se[254]] + prefix + strconv.Itoa(se[255]) + ":" + text[se[256]:se[257]] + prefix + strconv.Itoa(se[258]) + ":" + text[se[259]:se[260]] + prefix + strconv.Itoa(se[261]) + ":" + text[se[262]:se[263]] + prefix + strconv.Itoa(se[264]) + ":" + text[se[265]:se[266]] + prefix + strconv.Itoa(se[267]) + ":" + text[se[268]:se[269]] + prefix + strconv.Itoa(se[270]) + ":" + text[se[271]:se[272]] + prefix + strconv.Itoa(se[273]) + ":" + text[se[274]:se[275]] + prefix + strconv.Itoa(se[276]) + ":" + text[se[277]:se[278]] + prefix + strconv.Itoa(se[279]) + ":" + text[se[280]:se[281]] + prefix + strconv.Itoa(se[282]) + ":" + text[se[283]:se[284]] + prefix + strconv.Itoa(se[285]) + ":" + text[se[286]:se[287]] + prefix + strconv.Itoa(se[288]) + ":" + text[se[289]:se[290]] + prefix + strconv.Itoa(se[291]) + ":" + text[se[292]:se[293]] + prefix + strconv.Itoa(se[294]) + ":" + text[se[295]:se[296]] + prefix + strconv.Itoa(se[297]) + ":" + text[se[298]:se[299]] + prefix + strconv.Itoa(se[300]) + ":" + text[se[301]:se[302]] + prefix + strconv.Itoa(se[303]) + ":" + text[se[304]:se[305]] + prefix + strconv.Itoa(se[306]) + ":" + text[se[307]:se[308]] + prefix + strconv.Itoa(se[309]) + ":" + text[se[310]:se[311]] + prefix + strconv.Itoa(se[312]) + ":" + text[se[313]:se[314]] + prefix + strconv.Itoa(se[315]) + ":" + text[se[316]:se[317]] + prefix + strconv.Itoa(se[318]) + ":" + text[se[319]:se[320]] + prefix + strconv.Itoa(se[321]) + ":" + text[se[322]:se[323]] + prefix + strconv.Itoa(se[324]) + ":" + text[se[325]:se[326]] + prefix + strconv.Itoa(se[327]) + ":" + text[se[328]:se[329]] + prefix + strconv.Itoa(se[330]) + ":" + text[se[331]:se[332]] + prefix + strconv.Itoa(se[333]) + ":" + text[se[334]:se[335]] + prefix + strconv.Itoa(se[336]) + ":" + text[se[337]:se[338]] + prefix + strconv.Itoa(se[339]) + ":" + text[se[340]:se[341]] + prefix + strconv.Itoa(se[342]) + ":" + text[se[343]:se[344]] + prefix + strconv.Itoa(se[345]) + ":" + text[se[346]:se[347]] + prefix + strconv.Itoa(se[348]) + ":" + text[se[349]:se[350]] + prefix + strconv.Itoa(se[351]) + ":" + text[se[352]:se[353]] + prefix + strconv.Itoa(se[354]) + ":" + text[se[355]:se[356]] + prefix + strconv.Itoa(se[357]) + ":" + text[se[358]:se[359]] + prefix + strconv.Itoa(se[360]) + ":" + text[se[361]:se[362]] + prefix + strconv.Itoa(se[363]) + ":" + text[se[364]:se[365]] + prefix + strconv.Itoa(se[366]) + ":" + text[se[367]:se[368]] + prefix + strconv.Itoa(se[369]) + ":" + text[se[370]:se[371]] + prefix + strconv.Itoa(se[372]) + ":" + text[se[373]:se[374]] + prefix + strconv.Itoa(se[375]) + ":" + text[se[376]:se[377]] + prefix + strconv.Itoa(se[378]) + ":" + text[se[379]:se[380]] + prefix + strconv.Itoa(se[381]) + ":" + text[se[382]:se[383]] + prefix + strconv.Itoa(se[384]) + ":" + text[se[385]:se[386]] + prefix + strconv.Itoa(se[387]) + ":" + text[se[388]:se[389]] + prefix + strconv.Itoa(se[390]) + ":" + text[se[391]:se[392]] + prefix + strconv.Itoa(se[393]) + ":" + text[se[394]:se[395]] + prefix + strconv.Itoa(se[396]) + ":" + text[se[397]:se[398]] + prefix + strconv.Itoa(se[399]) + ":" + text[se[400]:se[401]] + prefix + strconv.Itoa(se[402]) + ":" + text[se[403]:se[404]] + prefix + strconv.Itoa(se[405]) + ":" + text[se[406]:se[407]] + prefix + strconv.Itoa(se[408]) + ":" + text[se[409]:se[410]] + prefix + strconv.Itoa(se[411]) + ":" + text[se[412]:se[413]] + prefix + strconv.Itoa(se[414]) + ":" + text[se[415]:se[416]] + prefix + strconv.Itoa(se[417]) + ":" + text[se[418]:se[419]] + prefix + strconv.Itoa(se[420]) + ":" + text[se[421]:se[422]] + prefix + strconv.Itoa(se[423]) + ":" + text[se[424]:se[425]] + prefix + strconv.Itoa(se[426]) + ":" + text[se[427]:se[428]] + prefix + strconv.Itoa(se[429]) + ":" + text[se[430]:se[431]] + prefix + strconv.Itoa(se[432]) + ":" + text[se[433]:se[434]] + prefix + strconv.Itoa(se[435]) + ":" + text[se[436]:se[437]] + prefix + strconv.Itoa(se[438]) + ":" + text[se[439]:se[440]] + prefix + strconv.Itoa(se[441]) + ":" + text[se[442]:se[443]] + prefix + strconv.Itoa(se[444]) + ":" + text[se[445]:se[446]] + prefix + strconv.Itoa(se[447]) + ":" + text[se[448]:se[449]] + prefix + strconv.Itoa(se[450]) + ":" + text[se[451]:se[452]] + prefix + strconv.Itoa(se[453]) + ":" + text[se[454]:se[455]] + prefix + strconv.Itoa(se[456]) + ":" + text[se[457]:se[458]] + prefix + strconv.Itoa(se[459]) + ":" + text[se[460]:se[461]] + prefix + strconv.Itoa(se[462]) + ":" + text[se[463]:se[464]] + prefix + strconv.Itoa(se[465]) + ":" + text[se[466]:se[467]] + prefix + strconv.Itoa(se[468]) + ":" + text[se[469]:se[470]] + prefix + strconv.Itoa(se[471]) + ":" + text[se[472]:se[473]] + prefix + strconv.Itoa(se[474]) + ":" + text[se[475]:se[476]] + prefix + strconv.Itoa(se[477]) + ":" + text[se[478]:se[479]] + prefix + strconv.Itoa(se[480]) + ":" + text[se[481]:se[482]] + prefix + strconv.Itoa(se[483]) + ":" + text[se[484]:se[485]] + prefix + strconv.Itoa(se[486]) + ":" + text[se[487]:se[488]] + prefix + strconv.Itoa(se[489]) + ":" + text[se[490]:se[491]] + prefix + strconv.Itoa(se[492]) + ":" + text[se[493]:se[494]] + prefix + strconv.Itoa(se[495]) + ":" + text[se[496]:se[497]] + prefix + strconv.Itoa(se[498]) + ":" + text[se[499]:se[500]] + prefix + strconv.Itoa(se[501]) + ":" + text[se[502]:se[503]] + prefix + strconv.Itoa(se[504]) + ":" + text[se[505]:se[506]] + prefix + strconv.Itoa(se[507]) + ":" + text[se[508]:se[509]] + prefix + strconv.Itoa(se[510]) + ":" + text[se[511]:se[512]] + prefix + strconv.Itoa(se[513]) + ":" + text[se[514]:se[515]] + prefix + strconv.Itoa(se[516]) + ":" + text[se[517]:se[518]] + prefix + strconv.Itoa(se[519]) + ":" + text[se[520]:se[521]] + prefix + strconv.Itoa(se[522]) + ":" + text[se[523]:se[524]] + prefix + strconv.Itoa(se[525]) + ":" + text[se[526]:se[527]] + prefix + strconv.Itoa(se[528]) + ":" + text[se[529]:se[530]] + prefix + strconv.Itoa(se[531]) + ":" + text[se[532]:se[533]] + prefix + strconv.Itoa(se[534]) + ":" + text[se[535]:se[536]] + prefix + strconv.Itoa(se[537]) + ":" + text[se[538]:se[539]] + prefix + strconv.Itoa(se[540]) + ":" + text[se[541]:se[542]] + prefix + strconv.Itoa(se[543]) + ":" + text[se[544]:se[545]] + prefix + strconv.Itoa(se[546]) + ":" + text[se[547]:se[548]] + prefix + strconv.Itoa(se[549]) + ":" + text[se[550]:se[551]] + prefix + strconv.Itoa(se[552]) + ":" + text[se[553]:se[554]] + prefix + strconv.Itoa(se[555]) + ":" + text[se[556]:se[557]] + prefix + strconv.Itoa(se[558]) + ":" + text[se[559]:se[560]] + prefix + strconv.Itoa(se[561]) + ":" + text[se[562]:se[563]] + prefix + strconv.Itoa(se[564]) + ":" + text[se[565]:se[566]] + prefix + strconv.Itoa(se[567]) + ":" + text[se[568]:se[569]] + prefix + strconv.Itoa(se[570]) + ":" + text[se[571]:se[572]] + prefix + strconv.Itoa(se[573]) + ":" + text[se[574]:se[575]] + prefix + strconv.Itoa(se[576]) + ":" + text[se[577]:se[578]] + prefix + strconv.Itoa(se[579]) + ":" + text[se[580]:se[581]] + prefix + strconv.Itoa(se[582]) + ":" + text[se[583]:se[584]] + prefix + strconv.Itoa(se[585]) + ":" + text[se[586]:se[587]] + prefix + strconv.Itoa(se[588]) + ":" + text[se[589]:se[590]] + prefix + strconv.Itoa(se[591]) + ":" + text[se[592]:se[593]] + prefix + strconv.Itoa(se[594]) + ":" + text[se[595]:se[596]] + prefix + strconv.Itoa(se[597]) + ":" + text[se[598]:se[599]] + prefix + strconv.Itoa(se[600]) + ":" + text[se[601]:se[602]] + prefix + strconv.Itoa(se[603]) + ":" + text[se[604]:se[605]] + prefix + strconv.Itoa(se[606]) + ":" + text[se[607]:se[608]] + prefix + strconv.Itoa(se[609]) + ":" + text[se[610]:se[611]] + prefix + strconv.Itoa(se[612]) + ":" + text[se[613]:se[614]] + prefix + strconv.Itoa(se[615]) + ":" + text[se[616]:se[617]] + prefix + strconv.Itoa(se[618]) + ":" + text[se[619]:se[620]] + prefix + strconv.Itoa(se[621]) + ":" + text[se[622]:se[623]] + prefix + strconv.Itoa(se[624]) + ":" + text[se[625]:se[626]] + prefix + strconv.Itoa(se[627]) + ":" + text[se[628]:se[629]] + prefix + strconv.Itoa(se[630]) + ":" + text[se[631]:se[632]] + prefix + strconv.Itoa(se[633]) + ":" + text[se[634]:se[635]] + prefix + strconv.Itoa(se[636]) + ":" + text[se[637]:se[638]] + prefix + strconv.Itoa(se[639]) + ":" + text[se[640]:se[641]] + prefix + strconv.Itoa(se[642]) + ":" + text[se[643]:se[644]] + prefix + strconv.Itoa(se[645]) + ":" + text[se[646]:se[647]] + prefix + strconv.Itoa(se[648]) + ":" + text[se[649]:se[650]] + prefix + strconv.Itoa(se[651]) + ":" + text[se[652]:se[653]] + prefix + strconv.Itoa(se[654]) + ":" + text[se[655]:se[656]] + prefix + strconv.Itoa(se[657]) + ":" + text[se[658]:se[659]] + prefix + strconv.Itoa(se[660]) + ":" + text[se[661]:se[662]] + prefix + strconv.Itoa(se[663]) + ":" + text[se[664]:se[665]] + prefix + strconv.Itoa(se[666]) + ":" + text[se[667]:se[668]] + prefix + strconv.Itoa(se[669]) + ":" + text[se[670]:se[671]] + prefix + strconv.Itoa(se[672]) + ":" + text[se[673]:se[674]] + prefix + strconv.Itoa(se[675]) + ":" + text[se[676]:se[677]] + prefix + strconv.Itoa(se[678]) + ":" + text[se[679]:se[680]] + prefix + strconv.Itoa(se[681]) + ":" + text[se[682]:se[683]] + prefix + strconv.Itoa(se[684]) + ":" + text[se[685]:se[686]] + prefix + strconv.Itoa(se[687]) + ":" + text[se[688]:se[689]] + prefix + strconv.Itoa(se[690]) + ":" + text[se[691]:se[692]] + prefix + strconv.Itoa(se[693]) + ":" + text[se[694]:se[695]] + prefix + strconv.Itoa(se[696]) + ":" + text[se[697]:se[698]] + prefix + strconv.Itoa(se[699]) + ":" + text[se[700]:se[701]] + prefix + strconv.Itoa(se[702]) + ":" + text[se[703]:se[704]] + prefix + strconv.Itoa(se[705]) + ":" + text[se[706]:se[707]] + prefix + strconv.Itoa(se[708]) + ":" + text[se[709]:se[710]] + prefix + strconv.Itoa(se[711]) + ":" + text[se[712]:se[713]] + prefix + strconv.Itoa(se[714]) + ":" + text[se[715]:se[716]] + prefix + strconv.Itoa(se[717]) + ":" + text[se[718]:se[719]] + prefix + strconv.Itoa(se[720]) + ":" + text[se[721]:se[722]] + prefix + strconv.Itoa(se[723]) + ":" + text[se[724]:se[725]] + prefix + strconv.Itoa(se[726]) + ":" + text[se[727]:se[728]] + prefix + strconv.Itoa(se[729]) + ":" + text[se[730]:se[731]] + prefix + strconv.Itoa(se[732]) + ":" + text[se[733]:se[734]] + prefix + strconv.Itoa(se[735]) + ":" + text[se[736]:se[737]] + prefix + strconv.Itoa(se[738]) + ":" + text[se[739]:se[740]] + prefix + strconv.Itoa(se[741]) + ":" + text[se[742]:se[743]] + prefix + strconv.Itoa(se[744]) + ":" + text[se[745]:se[746]] + prefix + strconv.Itoa(se[747]) + ":" + text[se[748]:se[749]] + prefix + strconv.Itoa(se[750]) + ":" + text[se[751]:se[752]] + prefix + strconv.Itoa(se[753]) + ":" + text[se[754]:se[755]] + prefix + strconv.Itoa(se[756]) + ":" + text[se[757]:se[758]] + prefix + strconv.Itoa(se[759]) + ":" + text[se[760]:se[761]] + prefix + strconv.Itoa(se[762]) + ":" + text[se[763]:se[764]] + prefix + strconv.Itoa(se[765]) + ":" + text[se[766]:se[767]])
+			se = se[:0]
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	si := 0
+	for si+384 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + prefix + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + prefix + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + prefix + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + prefix + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + prefix + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + prefix + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + prefix + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + prefix + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + prefix + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + prefix + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + prefix + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + prefix + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + prefix + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + prefix + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + prefix + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + prefix + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + prefix + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + prefix + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + prefix + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + prefix + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + prefix + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + prefix + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + prefix + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + prefix + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + prefix + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + prefix + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + prefix + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + prefix + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]] + prefix + strconv.Itoa(se[si+96]) + ":" + text[se[si+97]:se[si+98]] + prefix + strconv.Itoa(se[si+99]) + ":" + text[se[si+100]:se[si+101]] + prefix + strconv.Itoa(se[si+102]) + ":" + text[se[si+103]:se[si+104]] + prefix + strconv.Itoa(se[si+105]) + ":" + text[se[si+106]:se[si+107]] + prefix + strconv.Itoa(se[si+108]) + ":" + text[se[si+109]:se[si+110]] + prefix + strconv.Itoa(se[si+111]) + ":" + text[se[si+112]:se[si+113]] + prefix + strconv.Itoa(se[si+114]) + ":" + text[se[si+115]:se[si+116]] + prefix + strconv.Itoa(se[si+117]) + ":" + text[se[si+118]:se[si+119]] + prefix + strconv.Itoa(se[si+120]) + ":" + text[se[si+121]:se[si+122]] + prefix + strconv.Itoa(se[si+123]) + ":" + text[se[si+124]:se[si+125]] + prefix + strconv.Itoa(se[si+126]) + ":" + text[se[si+127]:se[si+128]] + prefix + strconv.Itoa(se[si+129]) + ":" + text[se[si+130]:se[si+131]] + prefix + strconv.Itoa(se[si+132]) + ":" + text[se[si+133]:se[si+134]] + prefix + strconv.Itoa(se[si+135]) + ":" + text[se[si+136]:se[si+137]] + prefix + strconv.Itoa(se[si+138]) + ":" + text[se[si+139]:se[si+140]] + prefix + strconv.Itoa(se[si+141]) + ":" + text[se[si+142]:se[si+143]] + prefix + strconv.Itoa(se[si+144]) + ":" + text[se[si+145]:se[si+146]] + prefix + strconv.Itoa(se[si+147]) + ":" + text[se[si+148]:se[si+149]] + prefix + strconv.Itoa(se[si+150]) + ":" + text[se[si+151]:se[si+152]] + prefix + strconv.Itoa(se[si+153]) + ":" + text[se[si+154]:se[si+155]] + prefix + strconv.Itoa(se[si+156]) + ":" + text[se[si+157]:se[si+158]] + prefix + strconv.Itoa(se[si+159]) + ":" + text[se[si+160]:se[si+161]] + prefix + strconv.Itoa(se[si+162]) + ":" + text[se[si+163]:se[si+164]] + prefix + strconv.Itoa(se[si+165]) + ":" + text[se[si+166]:se[si+167]] + prefix + strconv.Itoa(se[si+168]) + ":" + text[se[si+169]:se[si+170]] + prefix + strconv.Itoa(se[si+171]) + ":" + text[se[si+172]:se[si+173]] + prefix + strconv.Itoa(se[si+174]) + ":" + text[se[si+175]:se[si+176]] + prefix + strconv.Itoa(se[si+177]) + ":" + text[se[si+178]:se[si+179]] + prefix + strconv.Itoa(se[si+180]) + ":" + text[se[si+181]:se[si+182]] + prefix + strconv.Itoa(se[si+183]) + ":" + text[se[si+184]:se[si+185]] + prefix + strconv.Itoa(se[si+186]) + ":" + text[se[si+187]:se[si+188]] + prefix + strconv.Itoa(se[si+189]) + ":" + text[se[si+190]:se[si+191]] + prefix + strconv.Itoa(se[si+192]) + ":" + text[se[si+193]:se[si+194]] + prefix + strconv.Itoa(se[si+195]) + ":" + text[se[si+196]:se[si+197]] + prefix + strconv.Itoa(se[si+198]) + ":" + text[se[si+199]:se[si+200]] + prefix + strconv.Itoa(se[si+201]) + ":" + text[se[si+202]:se[si+203]] + prefix + strconv.Itoa(se[si+204]) + ":" + text[se[si+205]:se[si+206]] + prefix + strconv.Itoa(se[si+207]) + ":" + text[se[si+208]:se[si+209]] + prefix + strconv.Itoa(se[si+210]) + ":" + text[se[si+211]:se[si+212]] + prefix + strconv.Itoa(se[si+213]) + ":" + text[se[si+214]:se[si+215]] + prefix + strconv.Itoa(se[si+216]) + ":" + text[se[si+217]:se[si+218]] + prefix + strconv.Itoa(se[si+219]) + ":" + text[se[si+220]:se[si+221]] + prefix + strconv.Itoa(se[si+222]) + ":" + text[se[si+223]:se[si+224]] + prefix + strconv.Itoa(se[si+225]) + ":" + text[se[si+226]:se[si+227]] + prefix + strconv.Itoa(se[si+228]) + ":" + text[se[si+229]:se[si+230]] + prefix + strconv.Itoa(se[si+231]) + ":" + text[se[si+232]:se[si+233]] + prefix + strconv.Itoa(se[si+234]) + ":" + text[se[si+235]:se[si+236]] + prefix + strconv.Itoa(se[si+237]) + ":" + text[se[si+238]:se[si+239]] + prefix + strconv.Itoa(se[si+240]) + ":" + text[se[si+241]:se[si+242]] + prefix + strconv.Itoa(se[si+243]) + ":" + text[se[si+244]:se[si+245]] + prefix + strconv.Itoa(se[si+246]) + ":" + text[se[si+247]:se[si+248]] + prefix + strconv.Itoa(se[si+249]) + ":" + text[se[si+250]:se[si+251]] + prefix + strconv.Itoa(se[si+252]) + ":" + text[se[si+253]:se[si+254]] + prefix + strconv.Itoa(se[si+255]) + ":" + text[se[si+256]:se[si+257]] + prefix + strconv.Itoa(se[si+258]) + ":" + text[se[si+259]:se[si+260]] + prefix + strconv.Itoa(se[si+261]) + ":" + text[se[si+262]:se[si+263]] + prefix + strconv.Itoa(se[si+264]) + ":" + text[se[si+265]:se[si+266]] + prefix + strconv.Itoa(se[si+267]) + ":" + text[se[si+268]:se[si+269]] + prefix + strconv.Itoa(se[si+270]) + ":" + text[se[si+271]:se[si+272]] + prefix + strconv.Itoa(se[si+273]) + ":" + text[se[si+274]:se[si+275]] + prefix + strconv.Itoa(se[si+276]) + ":" + text[se[si+277]:se[si+278]] + prefix + strconv.Itoa(se[si+279]) + ":" + text[se[si+280]:se[si+281]] + prefix + strconv.Itoa(se[si+282]) + ":" + text[se[si+283]:se[si+284]] + prefix + strconv.Itoa(se[si+285]) + ":" + text[se[si+286]:se[si+287]] + prefix + strconv.Itoa(se[si+288]) + ":" + text[se[si+289]:se[si+290]] + prefix + strconv.Itoa(se[si+291]) + ":" + text[se[si+292]:se[si+293]] + prefix + strconv.Itoa(se[si+294]) + ":" + text[se[si+295]:se[si+296]] + prefix + strconv.Itoa(se[si+297]) + ":" + text[se[si+298]:se[si+299]] + prefix + strconv.Itoa(se[si+300]) + ":" + text[se[si+301]:se[si+302]] + prefix + strconv.Itoa(se[si+303]) + ":" + text[se[si+304]:se[si+305]] + prefix + strconv.Itoa(se[si+306]) + ":" + text[se[si+307]:se[si+308]] + prefix + strconv.Itoa(se[si+309]) + ":" + text[se[si+310]:se[si+311]] + prefix + strconv.Itoa(se[si+312]) + ":" + text[se[si+313]:se[si+314]] + prefix + strconv.Itoa(se[si+315]) + ":" + text[se[si+316]:se[si+317]] + prefix + strconv.Itoa(se[si+318]) + ":" + text[se[si+319]:se[si+320]] + prefix + strconv.Itoa(se[si+321]) + ":" + text[se[si+322]:se[si+323]] + prefix + strconv.Itoa(se[si+324]) + ":" + text[se[si+325]:se[si+326]] + prefix + strconv.Itoa(se[si+327]) + ":" + text[se[si+328]:se[si+329]] + prefix + strconv.Itoa(se[si+330]) + ":" + text[se[si+331]:se[si+332]] + prefix + strconv.Itoa(se[si+333]) + ":" + text[se[si+334]:se[si+335]] + prefix + strconv.Itoa(se[si+336]) + ":" + text[se[si+337]:se[si+338]] + prefix + strconv.Itoa(se[si+339]) + ":" + text[se[si+340]:se[si+341]] + prefix + strconv.Itoa(se[si+342]) + ":" + text[se[si+343]:se[si+344]] + prefix + strconv.Itoa(se[si+345]) + ":" + text[se[si+346]:se[si+347]] + prefix + strconv.Itoa(se[si+348]) + ":" + text[se[si+349]:se[si+350]] + prefix + strconv.Itoa(se[si+351]) + ":" + text[se[si+352]:se[si+353]] + prefix + strconv.Itoa(se[si+354]) + ":" + text[se[si+355]:se[si+356]] + prefix + strconv.Itoa(se[si+357]) + ":" + text[se[si+358]:se[si+359]] + prefix + strconv.Itoa(se[si+360]) + ":" + text[se[si+361]:se[si+362]] + prefix + strconv.Itoa(se[si+363]) + ":" + text[se[si+364]:se[si+365]] + prefix + strconv.Itoa(se[si+366]) + ":" + text[se[si+367]:se[si+368]] + prefix + strconv.Itoa(se[si+369]) + ":" + text[se[si+370]:se[si+371]] + prefix + strconv.Itoa(se[si+372]) + ":" + text[se[si+373]:se[si+374]] + prefix + strconv.Itoa(se[si+375]) + ":" + text[se[si+376]:se[si+377]] + prefix + strconv.Itoa(se[si+378]) + ":" + text[se[si+379]:se[si+380]] + prefix + strconv.Itoa(se[si+381]) + ":" + text[se[si+382]:se[si+383]])
+		si = si + 384
+	}
+	for si+192 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + prefix + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + prefix + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + prefix + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + prefix + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + prefix + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + prefix + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + prefix + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + prefix + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + prefix + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + prefix + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + prefix + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + prefix + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + prefix + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + prefix + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + prefix + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + prefix + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + prefix + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + prefix + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + prefix + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + prefix + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + prefix + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + prefix + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + prefix + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + prefix + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + prefix + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + prefix + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + prefix + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + prefix + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]] + prefix + strconv.Itoa(se[si+96]) + ":" + text[se[si+97]:se[si+98]] + prefix + strconv.Itoa(se[si+99]) + ":" + text[se[si+100]:se[si+101]] + prefix + strconv.Itoa(se[si+102]) + ":" + text[se[si+103]:se[si+104]] + prefix + strconv.Itoa(se[si+105]) + ":" + text[se[si+106]:se[si+107]] + prefix + strconv.Itoa(se[si+108]) + ":" + text[se[si+109]:se[si+110]] + prefix + strconv.Itoa(se[si+111]) + ":" + text[se[si+112]:se[si+113]] + prefix + strconv.Itoa(se[si+114]) + ":" + text[se[si+115]:se[si+116]] + prefix + strconv.Itoa(se[si+117]) + ":" + text[se[si+118]:se[si+119]] + prefix + strconv.Itoa(se[si+120]) + ":" + text[se[si+121]:se[si+122]] + prefix + strconv.Itoa(se[si+123]) + ":" + text[se[si+124]:se[si+125]] + prefix + strconv.Itoa(se[si+126]) + ":" + text[se[si+127]:se[si+128]] + prefix + strconv.Itoa(se[si+129]) + ":" + text[se[si+130]:se[si+131]] + prefix + strconv.Itoa(se[si+132]) + ":" + text[se[si+133]:se[si+134]] + prefix + strconv.Itoa(se[si+135]) + ":" + text[se[si+136]:se[si+137]] + prefix + strconv.Itoa(se[si+138]) + ":" + text[se[si+139]:se[si+140]] + prefix + strconv.Itoa(se[si+141]) + ":" + text[se[si+142]:se[si+143]] + prefix + strconv.Itoa(se[si+144]) + ":" + text[se[si+145]:se[si+146]] + prefix + strconv.Itoa(se[si+147]) + ":" + text[se[si+148]:se[si+149]] + prefix + strconv.Itoa(se[si+150]) + ":" + text[se[si+151]:se[si+152]] + prefix + strconv.Itoa(se[si+153]) + ":" + text[se[si+154]:se[si+155]] + prefix + strconv.Itoa(se[si+156]) + ":" + text[se[si+157]:se[si+158]] + prefix + strconv.Itoa(se[si+159]) + ":" + text[se[si+160]:se[si+161]] + prefix + strconv.Itoa(se[si+162]) + ":" + text[se[si+163]:se[si+164]] + prefix + strconv.Itoa(se[si+165]) + ":" + text[se[si+166]:se[si+167]] + prefix + strconv.Itoa(se[si+168]) + ":" + text[se[si+169]:se[si+170]] + prefix + strconv.Itoa(se[si+171]) + ":" + text[se[si+172]:se[si+173]] + prefix + strconv.Itoa(se[si+174]) + ":" + text[se[si+175]:se[si+176]] + prefix + strconv.Itoa(se[si+177]) + ":" + text[se[si+178]:se[si+179]] + prefix + strconv.Itoa(se[si+180]) + ":" + text[se[si+181]:se[si+182]] + prefix + strconv.Itoa(se[si+183]) + ":" + text[se[si+184]:se[si+185]] + prefix + strconv.Itoa(se[si+186]) + ":" + text[se[si+187]:se[si+188]] + prefix + strconv.Itoa(se[si+189]) + ":" + text[se[si+190]:se[si+191]])
+		si = si + 192
+	}
+	for si+96 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + prefix + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + prefix + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + prefix + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + prefix + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + prefix + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + prefix + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + prefix + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + prefix + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + prefix + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + prefix + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + prefix + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + prefix + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]] + prefix + strconv.Itoa(se[si+48]) + ":" + text[se[si+49]:se[si+50]] + prefix + strconv.Itoa(se[si+51]) + ":" + text[se[si+52]:se[si+53]] + prefix + strconv.Itoa(se[si+54]) + ":" + text[se[si+55]:se[si+56]] + prefix + strconv.Itoa(se[si+57]) + ":" + text[se[si+58]:se[si+59]] + prefix + strconv.Itoa(se[si+60]) + ":" + text[se[si+61]:se[si+62]] + prefix + strconv.Itoa(se[si+63]) + ":" + text[se[si+64]:se[si+65]] + prefix + strconv.Itoa(se[si+66]) + ":" + text[se[si+67]:se[si+68]] + prefix + strconv.Itoa(se[si+69]) + ":" + text[se[si+70]:se[si+71]] + prefix + strconv.Itoa(se[si+72]) + ":" + text[se[si+73]:se[si+74]] + prefix + strconv.Itoa(se[si+75]) + ":" + text[se[si+76]:se[si+77]] + prefix + strconv.Itoa(se[si+78]) + ":" + text[se[si+79]:se[si+80]] + prefix + strconv.Itoa(se[si+81]) + ":" + text[se[si+82]:se[si+83]] + prefix + strconv.Itoa(se[si+84]) + ":" + text[se[si+85]:se[si+86]] + prefix + strconv.Itoa(se[si+87]) + ":" + text[se[si+88]:se[si+89]] + prefix + strconv.Itoa(se[si+90]) + ":" + text[se[si+91]:se[si+92]] + prefix + strconv.Itoa(se[si+93]) + ":" + text[se[si+94]:se[si+95]])
+		si = si + 96
+	}
+	for si+48 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + prefix + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + prefix + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + prefix + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + prefix + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]] + prefix + strconv.Itoa(se[si+24]) + ":" + text[se[si+25]:se[si+26]] + prefix + strconv.Itoa(se[si+27]) + ":" + text[se[si+28]:se[si+29]] + prefix + strconv.Itoa(se[si+30]) + ":" + text[se[si+31]:se[si+32]] + prefix + strconv.Itoa(se[si+33]) + ":" + text[se[si+34]:se[si+35]] + prefix + strconv.Itoa(se[si+36]) + ":" + text[se[si+37]:se[si+38]] + prefix + strconv.Itoa(se[si+39]) + ":" + text[se[si+40]:se[si+41]] + prefix + strconv.Itoa(se[si+42]) + ":" + text[se[si+43]:se[si+44]] + prefix + strconv.Itoa(se[si+45]) + ":" + text[se[si+46]:se[si+47]])
+		si = si + 48
+	}
+	for si+24 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]] + prefix + strconv.Itoa(se[si+12]) + ":" + text[se[si+13]:se[si+14]] + prefix + strconv.Itoa(se[si+15]) + ":" + text[se[si+16]:se[si+17]] + prefix + strconv.Itoa(se[si+18]) + ":" + text[se[si+19]:se[si+20]] + prefix + strconv.Itoa(se[si+21]) + ":" + text[se[si+22]:se[si+23]])
+		si = si + 24
+	}
+	for si+12 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]] + prefix + strconv.Itoa(se[si+6]) + ":" + text[se[si+7]:se[si+8]] + prefix + strconv.Itoa(se[si+9]) + ":" + text[se[si+10]:se[si+11]])
+		si = si + 12
+	}
+	for si+6 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]] + prefix + strconv.Itoa(se[si+3]) + ":" + text[se[si+4]:se[si+5]])
+		si = si + 6
+	}
+	for si+3 <= len(se) {
+		os.Stdout.WriteString(prefix + strconv.Itoa(se[si]) + ":" + text[se[si+1]:se[si+2]])
+		si = si + 3
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
+	}
+	return count
+}
+
+// indexNulPacked is the fused index/NUL helper idiom
+// (57358): the Go body is the exact two-traversal semantics
+// (needle Index + NUL IndexByte over the scanned region);
+// the gosla emitter recognises this shape and lowers calls
+// to the runtime sa_string_index_rel_nul packed extern,
+// which tracks NUL bytes inside the needle scan windows.
+// Packed: rel+1 in the low bits (0 = absent), plus
+// 4294967296 when a NUL exists in [pos, match end) on a
+// hit or [pos, len(text)) on a miss.
+
+func indexNulPacked(text string, needle string, pos int, fold bool) int {
+	search := text
+	if fold {
+		search = strings.ToLower(text)
+	}
+	rel := strings.Index(search[pos:], needle)
+	end := len(search)
+	if rel >= 0 {
+		end = pos + rel + len(needle)
+	}
+	packed := rel + 1
+	if strings.IndexByte(search[pos:end], 0) >= 0 {
+		packed = packed + 4294967296
+	}
+	return packed
+}
+
+// scanPlain is the single-source no -n shape (57358 fused
+// NUL): det24 priced low as two full traversals (caller
+// binary precheck + needle scan) and chunked interleaving
+// no better under load, so the binary check rides the
+// needle scan windows via indexNulPacked and the caller no
+// longer precomputes binary for this shape. se pairs are
+// retained until binary is resolved (a NUL anywhere plus a
+// match suppresses all line output); past one 512-line
+// flush batch the remaining NUL check completes immediately
+// and flushing resumes -- dense shapes priced worse with
+// full deferral (gap IndexByte per match + se retention,
+// samewindow high 1.13x / -i 1.46x median at load 24->38),
+// while sparse low (125 matches) never reaches the cap and
+// keeps the single fused traversal (0.60x median). The matched-line gap
+// past the needle end is the only region the fused scan
+// does not cover, checked per line until resolved. Binary
+// with a match returns the negated count at once; a NUL
+// found only in the final miss scan still suppresses.
+
+func scanPlain(text string, needle string, flagI bool) int {
+	count := 0
+	se := []int{}
+	pos := 0
+	bin := false
+	resolved := false
+	needNL := false
+	for {
+		packed := indexNulPacked(text, needle, pos, flagI)
+		if packed >= 4294967296 {
+			bin = true
+			packed = packed - 4294967296
+		}
+		rel := packed - 1
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		if bin {
+			return -count
+		}
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		start := strings.LastIndexByte(text[:m], 10) + 1
+		if !resolved {
+			gap := m + len(needle)
+			if strings.IndexByte(text[gap:end], 0) >= 0 {
+				return -count
+			}
+		}
+		if end < len(text) {
+			se = append(se, start)
+			se = append(se, end+1)
+		} else {
+			se = append(se, start)
+			se = append(se, end)
+			needNL = true
+		}
+		if resolved {
+			if len(se) == 512 {
+					si := 0
+					for si+128 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+						si = si + 128
+					}
+					for si+64 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+						si = si + 64
+					}
+					for si+32 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+						si = si + 32
+					}
+					for si+16 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+						si = si + 16
+					}
+					for si+8 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+						si = si + 8
+					}
+					for si+4 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+						si = si + 4
+					}
+					for si+2 <= len(se) {
+						os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+						si = si + 2
+					}
+				se = se[:0]
+			}
+		} else if len(se) >= 1024 && nl >= 0 {
+			rest := end + 1
+			if strings.IndexByte(text[rest:], 0) >= 0 {
+				return -count
+			}
+			resolved = true
+				si := 0
+				for si+128 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+					si = si + 128
+				}
+				for si+64 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+					si = si + 64
+				}
+				for si+32 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+					si = si + 32
+				}
+				for si+16 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+					si = si + 16
+				}
+				for si+8 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+					si = si + 8
+				}
+				for si+4 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+					si = si + 4
+				}
+				for si+2 <= len(se) {
+					os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+					si = si + 2
+				}
+			se = se[:0]
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	if bin && count > 0 {
+		return -count
+	}
+	si := 0
+	for si+128 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]] + text[se[si+64]:se[si+65]] + text[se[si+66]:se[si+67]] + text[se[si+68]:se[si+69]] + text[se[si+70]:se[si+71]] + text[se[si+72]:se[si+73]] + text[se[si+74]:se[si+75]] + text[se[si+76]:se[si+77]] + text[se[si+78]:se[si+79]] + text[se[si+80]:se[si+81]] + text[se[si+82]:se[si+83]] + text[se[si+84]:se[si+85]] + text[se[si+86]:se[si+87]] + text[se[si+88]:se[si+89]] + text[se[si+90]:se[si+91]] + text[se[si+92]:se[si+93]] + text[se[si+94]:se[si+95]] + text[se[si+96]:se[si+97]] + text[se[si+98]:se[si+99]] + text[se[si+100]:se[si+101]] + text[se[si+102]:se[si+103]] + text[se[si+104]:se[si+105]] + text[se[si+106]:se[si+107]] + text[se[si+108]:se[si+109]] + text[se[si+110]:se[si+111]] + text[se[si+112]:se[si+113]] + text[se[si+114]:se[si+115]] + text[se[si+116]:se[si+117]] + text[se[si+118]:se[si+119]] + text[se[si+120]:se[si+121]] + text[se[si+122]:se[si+123]] + text[se[si+124]:se[si+125]] + text[se[si+126]:se[si+127]])
+		si = si + 128
+	}
+	for si+64 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]] + text[se[si+32]:se[si+33]] + text[se[si+34]:se[si+35]] + text[se[si+36]:se[si+37]] + text[se[si+38]:se[si+39]] + text[se[si+40]:se[si+41]] + text[se[si+42]:se[si+43]] + text[se[si+44]:se[si+45]] + text[se[si+46]:se[si+47]] + text[se[si+48]:se[si+49]] + text[se[si+50]:se[si+51]] + text[se[si+52]:se[si+53]] + text[se[si+54]:se[si+55]] + text[se[si+56]:se[si+57]] + text[se[si+58]:se[si+59]] + text[se[si+60]:se[si+61]] + text[se[si+62]:se[si+63]])
+		si = si + 64
+	}
+	for si+32 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]] + text[se[si+16]:se[si+17]] + text[se[si+18]:se[si+19]] + text[se[si+20]:se[si+21]] + text[se[si+22]:se[si+23]] + text[se[si+24]:se[si+25]] + text[se[si+26]:se[si+27]] + text[se[si+28]:se[si+29]] + text[se[si+30]:se[si+31]])
+		si = si + 32
+	}
+	for si+16 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]] + text[se[si+8]:se[si+9]] + text[se[si+10]:se[si+11]] + text[se[si+12]:se[si+13]] + text[se[si+14]:se[si+15]])
+		si = si + 16
+	}
+	for si+8 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]] + text[se[si+4]:se[si+5]] + text[se[si+6]:se[si+7]])
+		si = si + 8
+	}
+	for si+4 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]] + text[se[si+2]:se[si+3]])
+		si = si + 4
+	}
+	for si+2 <= len(se) {
+		os.Stdout.WriteString(text[se[si+0]:se[si+1]])
+		si = si + 2
+	}
+	if needNL {
+		os.Stdout.WriteString("\n")
+	}
+	return count
+}
+
+
+func scanSource(text string, needle string, nameLines string, multi bool, flagN bool, flagC bool, flagL bool, binary bool, flagI bool) int {
+	if !flagC && !flagL && !multi && !flagN {
+		return scanPlain(text, needle, flagI)
+	}
+	if !flagC && !flagL && !binary {
+		if flagN && multi {
+			return scanNMulti(text, needle, nameLines+":", flagI)
+		}
+		if flagN {
+			return scanN(text, needle, flagI)
+		}
+		if multi {
+			return scanMulti(text, needle, nameLines+":", flagI)
+		}
+	}
+	search := text
+	if flagI {
+		search = strings.ToLower(text)
+	}
+	count := 0
+	parts := []string{}
+	// 55148 parts hybrid: pn counts live parts; once the first
+	// 64 flush lands (pfull=1) the 64 Str slots are retained and
+	// later lines index-store parts[pn] instead of append +
+	// fresh-Vec reset (det16: -93..-113ms/100MB multi shape;
+	// concat ~854ns/line remains the parts residual). Small
+	// sources never reach 64 and keep plain append.
+	pn := 0
+	pfull := 0
+	// 53794 high scan kernel: the plain shape (no -n, single
+	// source) collects (start, end) int pairs instead of line
+	// strings, and flushes as a slice chain over text, so the
+	// emitter builds iovecs from the text buffer directly
+	// (__gosla_write_slice_pairs, 54889) with no per-line str_slice
+	// copy or Str append. -n/multi shapes keep parts (prefix
+	// concat). A final line without newline keeps the parts
+	// path (it needs the appended newline).
+	se := []int{}
+	prefix := nameLines + ":"
+	pos := 0
+	ln := 1
+	lnPos := 0
+	for {
+		rel := strings.Index(search[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		m := pos + rel
+		count = count + 1
+		if flagL || binary {
+			break
+		}
+		nl := strings.Index(text[m:], "\n")
+		end := len(text)
+		if nl >= 0 {
+			end = m + nl
+		}
+		if !flagC {
+			start := strings.LastIndexByte(text[:m], 10) + 1
+			if flagN {
+				for lnPos < start {
+					r2 := strings.Index(text[lnPos:], "\n")
+					if r2 < 0 {
+						lnPos = start
+					} else if lnPos+r2 < start {
+						ln = ln + 1
+						lnPos = lnPos + r2 + 1
+					} else {
+						lnPos = start
+					}
+				}
+				if multi {
+					if pfull == 1 {
+						parts[pn] = prefix+itoa(ln)+":"+text[start:end]+"\n"
+					} else {
+						parts = append(parts, prefix+itoa(ln)+":"+text[start:end]+"\n")
+					}
+					pn = pn + 1
+				} else {
+					if pfull == 1 {
+						parts[pn] = itoa(ln)+":"+text[start:end]+"\n"
+					} else {
+						parts = append(parts, itoa(ln)+":"+text[start:end]+"\n")
+					}
+					pn = pn + 1
+				}
+			} else if multi {
+				if pfull == 1 {
+					parts[pn] = prefix+text[start:end]+"\n"
+				} else {
+					parts = append(parts, prefix+text[start:end]+"\n")
+				}
+				pn = pn + 1
+			} else if end < len(text) {
+				se = append(se, start)
+				se = append(se, end+1)
+			} else {
+				if pfull == 1 {
+					parts[pn] = text[start:end]+"\n"
+				} else {
+					parts = append(parts, text[start:end]+"\n")
+				}
+				pn = pn + 1
+			}
+		}
+		// 52726 high print concat: flush every 64 parts as one
+		// fused write-concat (emitter __gosla_write_concat64);
+		// the plain se shape flushes 256 lines via the emitter
+		// __gosla_write_slice_pairs loop helper (54889, C floor
+		// wv256 beat wv64 both det windows; unrolled concat256
+		// blew the fn-size guard). Remainders keep concat16 (fn-size guard).
+		if len(se) == 512 {
+			os.Stdout.WriteString(text[se[0]:se[1]] + text[se[2]:se[3]] + text[se[4]:se[5]] + text[se[6]:se[7]] + text[se[8]:se[9]] + text[se[10]:se[11]] + text[se[12]:se[13]] + text[se[14]:se[15]] + text[se[16]:se[17]] + text[se[18]:se[19]] + text[se[20]:se[21]] + text[se[22]:se[23]] + text[se[24]:se[25]] + text[se[26]:se[27]] + text[se[28]:se[29]] + text[se[30]:se[31]] + text[se[32]:se[33]] + text[se[34]:se[35]] + text[se[36]:se[37]] + text[se[38]:se[39]] + text[se[40]:se[41]] + text[se[42]:se[43]] + text[se[44]:se[45]] + text[se[46]:se[47]] + text[se[48]:se[49]] + text[se[50]:se[51]] + text[se[52]:se[53]] + text[se[54]:se[55]] + text[se[56]:se[57]] + text[se[58]:se[59]] + text[se[60]:se[61]] + text[se[62]:se[63]] + text[se[64]:se[65]] + text[se[66]:se[67]] + text[se[68]:se[69]] + text[se[70]:se[71]] + text[se[72]:se[73]] + text[se[74]:se[75]] + text[se[76]:se[77]] + text[se[78]:se[79]] + text[se[80]:se[81]] + text[se[82]:se[83]] + text[se[84]:se[85]] + text[se[86]:se[87]] + text[se[88]:se[89]] + text[se[90]:se[91]] + text[se[92]:se[93]] + text[se[94]:se[95]] + text[se[96]:se[97]] + text[se[98]:se[99]] + text[se[100]:se[101]] + text[se[102]:se[103]] + text[se[104]:se[105]] + text[se[106]:se[107]] + text[se[108]:se[109]] + text[se[110]:se[111]] + text[se[112]:se[113]] + text[se[114]:se[115]] + text[se[116]:se[117]] + text[se[118]:se[119]] + text[se[120]:se[121]] + text[se[122]:se[123]] + text[se[124]:se[125]] + text[se[126]:se[127]] + text[se[128]:se[129]] + text[se[130]:se[131]] + text[se[132]:se[133]] + text[se[134]:se[135]] + text[se[136]:se[137]] + text[se[138]:se[139]] + text[se[140]:se[141]] + text[se[142]:se[143]] + text[se[144]:se[145]] + text[se[146]:se[147]] + text[se[148]:se[149]] + text[se[150]:se[151]] + text[se[152]:se[153]] + text[se[154]:se[155]] + text[se[156]:se[157]] + text[se[158]:se[159]] + text[se[160]:se[161]] + text[se[162]:se[163]] + text[se[164]:se[165]] + text[se[166]:se[167]] + text[se[168]:se[169]] + text[se[170]:se[171]] + text[se[172]:se[173]] + text[se[174]:se[175]] + text[se[176]:se[177]] + text[se[178]:se[179]] + text[se[180]:se[181]] + text[se[182]:se[183]] + text[se[184]:se[185]] + text[se[186]:se[187]] + text[se[188]:se[189]] + text[se[190]:se[191]] + text[se[192]:se[193]] + text[se[194]:se[195]] + text[se[196]:se[197]] + text[se[198]:se[199]] + text[se[200]:se[201]] + text[se[202]:se[203]] + text[se[204]:se[205]] + text[se[206]:se[207]] + text[se[208]:se[209]] + text[se[210]:se[211]] + text[se[212]:se[213]] + text[se[214]:se[215]] + text[se[216]:se[217]] + text[se[218]:se[219]] + text[se[220]:se[221]] + text[se[222]:se[223]] + text[se[224]:se[225]] + text[se[226]:se[227]] + text[se[228]:se[229]] + text[se[230]:se[231]] + text[se[232]:se[233]] + text[se[234]:se[235]] + text[se[236]:se[237]] + text[se[238]:se[239]] + text[se[240]:se[241]] + text[se[242]:se[243]] + text[se[244]:se[245]] + text[se[246]:se[247]] + text[se[248]:se[249]] + text[se[250]:se[251]] + text[se[252]:se[253]] + text[se[254]:se[255]] + text[se[256]:se[257]] + text[se[258]:se[259]] + text[se[260]:se[261]] + text[se[262]:se[263]] + text[se[264]:se[265]] + text[se[266]:se[267]] + text[se[268]:se[269]] + text[se[270]:se[271]] + text[se[272]:se[273]] + text[se[274]:se[275]] + text[se[276]:se[277]] + text[se[278]:se[279]] + text[se[280]:se[281]] + text[se[282]:se[283]] + text[se[284]:se[285]] + text[se[286]:se[287]] + text[se[288]:se[289]] + text[se[290]:se[291]] + text[se[292]:se[293]] + text[se[294]:se[295]] + text[se[296]:se[297]] + text[se[298]:se[299]] + text[se[300]:se[301]] + text[se[302]:se[303]] + text[se[304]:se[305]] + text[se[306]:se[307]] + text[se[308]:se[309]] + text[se[310]:se[311]] + text[se[312]:se[313]] + text[se[314]:se[315]] + text[se[316]:se[317]] + text[se[318]:se[319]] + text[se[320]:se[321]] + text[se[322]:se[323]] + text[se[324]:se[325]] + text[se[326]:se[327]] + text[se[328]:se[329]] + text[se[330]:se[331]] + text[se[332]:se[333]] + text[se[334]:se[335]] + text[se[336]:se[337]] + text[se[338]:se[339]] + text[se[340]:se[341]] + text[se[342]:se[343]] + text[se[344]:se[345]] + text[se[346]:se[347]] + text[se[348]:se[349]] + text[se[350]:se[351]] + text[se[352]:se[353]] + text[se[354]:se[355]] + text[se[356]:se[357]] + text[se[358]:se[359]] + text[se[360]:se[361]] + text[se[362]:se[363]] + text[se[364]:se[365]] + text[se[366]:se[367]] + text[se[368]:se[369]] + text[se[370]:se[371]] + text[se[372]:se[373]] + text[se[374]:se[375]] + text[se[376]:se[377]] + text[se[378]:se[379]] + text[se[380]:se[381]] + text[se[382]:se[383]] + text[se[384]:se[385]] + text[se[386]:se[387]] + text[se[388]:se[389]] + text[se[390]:se[391]] + text[se[392]:se[393]] + text[se[394]:se[395]] + text[se[396]:se[397]] + text[se[398]:se[399]] + text[se[400]:se[401]] + text[se[402]:se[403]] + text[se[404]:se[405]] + text[se[406]:se[407]] + text[se[408]:se[409]] + text[se[410]:se[411]] + text[se[412]:se[413]] + text[se[414]:se[415]] + text[se[416]:se[417]] + text[se[418]:se[419]] + text[se[420]:se[421]] + text[se[422]:se[423]] + text[se[424]:se[425]] + text[se[426]:se[427]] + text[se[428]:se[429]] + text[se[430]:se[431]] + text[se[432]:se[433]] + text[se[434]:se[435]] + text[se[436]:se[437]] + text[se[438]:se[439]] + text[se[440]:se[441]] + text[se[442]:se[443]] + text[se[444]:se[445]] + text[se[446]:se[447]] + text[se[448]:se[449]] + text[se[450]:se[451]] + text[se[452]:se[453]] + text[se[454]:se[455]] + text[se[456]:se[457]] + text[se[458]:se[459]] + text[se[460]:se[461]] + text[se[462]:se[463]] + text[se[464]:se[465]] + text[se[466]:se[467]] + text[se[468]:se[469]] + text[se[470]:se[471]] + text[se[472]:se[473]] + text[se[474]:se[475]] + text[se[476]:se[477]] + text[se[478]:se[479]] + text[se[480]:se[481]] + text[se[482]:se[483]] + text[se[484]:se[485]] + text[se[486]:se[487]] + text[se[488]:se[489]] + text[se[490]:se[491]] + text[se[492]:se[493]] + text[se[494]:se[495]] + text[se[496]:se[497]] + text[se[498]:se[499]] + text[se[500]:se[501]] + text[se[502]:se[503]] + text[se[504]:se[505]] + text[se[506]:se[507]] + text[se[508]:se[509]] + text[se[510]:se[511]])
+			se = se[:0] // 54671: retained-cap clear, append pair -11ms/100MB high vs fresh Vec
+		}
+		if pn == 64 {
+			os.Stdout.WriteString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4] + parts[5] + parts[6] + parts[7] + parts[8] + parts[9] + parts[10] + parts[11] + parts[12] + parts[13] + parts[14] + parts[15] + parts[16] + parts[17] + parts[18] + parts[19] + parts[20] + parts[21] + parts[22] + parts[23] + parts[24] + parts[25] + parts[26] + parts[27] + parts[28] + parts[29] + parts[30] + parts[31] + parts[32] + parts[33] + parts[34] + parts[35] + parts[36] + parts[37] + parts[38] + parts[39] + parts[40] + parts[41] + parts[42] + parts[43] + parts[44] + parts[45] + parts[46] + parts[47] + parts[48] + parts[49] + parts[50] + parts[51] + parts[52] + parts[53] + parts[54] + parts[55] + parts[56] + parts[57] + parts[58] + parts[59] + parts[60] + parts[61] + parts[62] + parts[63])
+			pn = 0 // 55148: retain slots, index-store from here
+			pfull = 1
+		}
+		if nl < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	// Plain-shape remainder flushes before parts: the only parts
+	// entry in that shape is a final unterminated line, which
+	// follows every se line in the source.
+	si2 := 0
+	for si2+32 <= len(se) {
+		os.Stdout.WriteString(text[se[si2+0]:se[si2+1]] + text[se[si2+2]:se[si2+3]] + text[se[si2+4]:se[si2+5]] + text[se[si2+6]:se[si2+7]] + text[se[si2+8]:se[si2+9]] + text[se[si2+10]:se[si2+11]] + text[se[si2+12]:se[si2+13]] + text[se[si2+14]:se[si2+15]] + text[se[si2+16]:se[si2+17]] + text[se[si2+18]:se[si2+19]] + text[se[si2+20]:se[si2+21]] + text[se[si2+22]:se[si2+23]] + text[se[si2+24]:se[si2+25]] + text[se[si2+26]:se[si2+27]] + text[se[si2+28]:se[si2+29]] + text[se[si2+30]:se[si2+31]])
+		si2 = si2 + 32
+	}
+	for si2+1 < len(se) {
+		os.Stdout.WriteString(text[se[si2]:se[si2+1]])
+		si2 = si2 + 2
+	}
+	mi := 0
+	for mi+16 <= pn {
+		os.Stdout.WriteString(parts[mi] + parts[mi+1] + parts[mi+2] + parts[mi+3] + parts[mi+4] + parts[mi+5] + parts[mi+6] + parts[mi+7] + parts[mi+8] + parts[mi+9] + parts[mi+10] + parts[mi+11] + parts[mi+12] + parts[mi+13] + parts[mi+14] + parts[mi+15])
+		mi = mi + 16
+	}
+	for mi < pn {
+		os.Stdout.WriteString(parts[mi])
+		mi = mi + 1
+	}
+	if binary && count > 0 {
+		return -count
+	}
+	return count
+}
+
+
+// 58241 parallel -r: det26 priced 5000-r at single-thread
+// parity with rg -j1 / C full (ReadFile floor ~200ms/5000
+// files dominates, walk ~11ms); the 2.34x eight-grid gap
+// is rg -j8 threads. Each dir root's sorted top-level
+// entries split into 8 contiguous ranges; workers walk +
+// read + scan their range into ordered output blocks
+// (stdout block, binary-message block, walk-error block,
+// count), main writes blocks in range order, errors
+// before binary messages (gather-first order). Per-file
+// unbuffered channel dispatch was priced worse than
+// sequential (rendezvous); partition has no per-file
+// channel traffic. Gosla constraints: go/make(chan) not
+// in loops or if-blocks, no return with live channels
+// (inner block), root/needle bound per worker via [:].
+
+func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, flagI bool, nul string) int {
+	count := 0
+	hadError := false
+	binBlock := ""
+	fi := 0
+	for fi < len(rootFiles) {
+		path := rootFiles[fi]
+		data, ferr := os.ReadFile(path)
+		if ferr == nil {
+			txt := string(data)
+			r := scanSource(txt, needle, path, true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+			if r < 0 {
+				binBlock = binBlock + "Binary file " + path + " matches\n"
+				count = count - r
+			} else {
+				count = count + r
+			}
+		}
+		fi = fi + 1
+	}
+	di0 := 0
+	for di0 < len(rootDirs) {
+		stack := []string{}
+		stack = append(stack, rootDirs[di0])
+		stackTop := 1
+		for stackTop > 0 {
+			stackTop = stackTop - 1
+			dir := stack[stackTop]
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				errPath(dir, "Permission denied")
+				hadError = true
+			} else {
+				prefix := dirPrefix(dir)
+				subdirs := []string{}
+				ei := 0
+				for ei < len(entries) {
+					if entries[ei].IsDir() {
+						subdirs = append(subdirs, prefix+entries[ei].Name())
+					} else {
+						path := prefix + entries[ei].Name()
+						data, ferr := os.ReadFile(path)
+						if ferr == nil {
+							txt := string(data)
+							r := scanSource(txt, needle, path, true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+							if r < 0 {
+								binBlock = binBlock + "Binary file " + path + " matches\n"
+								count = count - r
+							} else {
+								count = count + r
+							}
+						}
+					}
+					ei = ei + 1
+				}
+				di := len(subdirs)
+				for di > 0 {
+					di = di - 1
+					if stackTop < len(stack) {
+						stack[stackTop] = subdirs[di]
+					} else {
+						stack = append(stack, subdirs[di])
+					}
+					stackTop = stackTop + 1
+				}
+			}
+		}
+		di0 = di0 + 1
+	}
+	if len(binBlock) > 0 {
+		os.Stderr.WriteString(binBlock)
+	}
+	if hadError {
+		return -count - 1
+	}
+	return count
+}
+
+
+
+// 58421 -l residual: det27 priced sci src -l at sagrep
+// 26.0ms vs rg-j1 16.3 / rg-j8 11.9 / C seq-full 11.2
+// (load 5.3); scan early-exit and print ~0, read floor
+// dominates, sagrep overhead is gather-retain texts +
+// per-file scanSource. Single-root -r -l (not -c):
+// collect names in old gather order (root files sorted,
+// then subtrees DFS sorted), retain no texts, partition
+// the name list over 8 workers (ReadFile + Index, fold
+// via ToLower), ordered name blocks; parallel only
+// >=2000 files (sci 507-file shape priced parity-to-
+// worse under load: collect+clone+contention vs seq
+// fused; 5000-file shapes 0.57-0.69x). Walk errors print
+// during collect, before stdout (gather-first order);
+// collectList encodes hadError as a leading "" name
+// (real paths are never empty), stripped by caller.
+
+
+func main() {
+	root := os.Args[1]
+	needle := os.Args[2]
+	flagN := os.Args[3] == "1"
+	flagI := os.Args[4] == "1"
+	if flagI {
+		needle = strings.ToLower(needle)
+	}
+	entries, rerr := os.ReadDir(root)
+	if rerr != nil {
+		errPath(root, "Permission denied")
+		fmt.Printf("rc=%d\n", -1)
+		return
+	}
+	rootFiles := []string{}
+	rootDirs := []string{}
+	prefix := dirPrefix(root)
+	ei := 0
+	for ei < len(entries) {
+		if entries[ei].IsDir() {
+			rootDirs = append(rootDirs, prefix+entries[ei].Name())
+		} else {
+			rootFiles = append(rootFiles, prefix+entries[ei].Name())
+		}
+		ei = ei + 1
+	}
+	r := seqRoot(rootFiles, rootDirs, needle, flagN, flagI, string([]byte{0}))
+	fmt.Printf("rc=%d\n", r)
+}

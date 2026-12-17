@@ -3449,3 +3449,49 @@ printed after walk (stderr order = walk errors then
 binary, as today), NUL Index per file kept (binary
 decision precedes line print). parRoot >=64 gate,
 multi-root gather, -l/-c branches untouched.
+
+## Segment 58713 sci-r residual (complete)
+
+Implementation (main.go only; no sci/gosla change):
+fused seqRoot scan-inline in gather order, no
+names/texts/binaries retention, binary messages
+deferred after walk (stderr order preserved), NUL
+Index per file kept. Determination DM 58737,
+checkpoint gosa 585170ce / sala c49974be. Priced
+negative: name-list parScan 256..1999 files built
+and measured paired 1.70x sci-r / 1.81x sci-r-n
+(worker generic pieces + contention, as 58241),
+reverted before landing.
+
+Verification: p_new29 probe 9 shapes byte-equal vs
+go oracle (bintree plain/-n/-i, smallroot, sci src
+plain/-n/-i, midtree, missing); old/new 168 CMP-OK
+standard + NUL/binary + parallel + -l + -c + sci-r
+battery (scin/scii/scini/scinomatch/scislash/
+midtree/midtreen/midtreei/midtreenomatch), non-
+ASCII -i CMP-OK; verify 43/44 S1 only (probe 25/26,
+probe2 13/13, check SPEC-FAIL S1); go test
+./cmd/gosla PASS 118.0s (no gosla change).
+
+Timing: load 11-15 all window, rotation same-window
+unreliable (untouched cells +-20%); paired ABAB
+interleaved 40 rounds load ~12: sci-r paired ratio
+0.951, sci-r-n 0.943, 5000r 1.008; recheck load
+13.3: sci-r 0.976, sci-r-i 0.946, sci-r-n 1.035,
+5000r 1.024, controls smalltree 0.993 / high
+0.979 -- no touched cell regressing >5% after
+paired recheck, sci-r gain modest (~2-5%, retain
+penalty mostly ReadFile/policy-bound in sagrep).
+Eight-grid repeats 15, load 12.3->13.2: low
+55.6ms/0.99x rg, high 233.3/1.19x, -c 52.8/0.53x,
+-i 292.8/0.88x, sci-r 66.1/2.13x (old 70.5/2.28x
+same window), 5000-r 79.2/1.51x (old 70.7/1.35x,
+paired recheck 1.024 load noise), -l 51.3/2.02x,
+--files 10.1/0.53x. No grep/bgrep tie or reward
+claim (high load; sci-r/-l/5000-r >1.5x rg).
+
+Residuals: sci-shape ReadFile/policy per-file
+overhead (ruili's surface) is now the sci-r/-l/-c
+floor; dense-match -r sequential; multi-root
+parallel/gather-retain; walk concat; S1; main
+fn-size 9283/10000; nmulti layout regression.
