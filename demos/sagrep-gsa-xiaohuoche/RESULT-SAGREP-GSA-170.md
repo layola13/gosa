@@ -3332,3 +3332,38 @@ Residuals: sci-shape -l ReadFile/policy (ruili);
 -c threads ceiling; dense-match -r sequential;
 multi-root parallel; walk concat; S1; main fn-size
 9428/10000; cloneStrings import defect noted.
+
+## Segment 58596 -c threads (pricing checkpoint)
+
+Entry: -l branch c5f0db24 booked; -c eight-grid cell
+= single file high.txt (100MB, 625k matching lines)
+87.8ms/0.82x rg at load 10.5. det28 interleaved
+discard-first, load 3.6->3.6, median ms: sagrep-c-high
+63.6, rg-c-j1 72.6, rg-c-j8 76.1 (single file: rg
+threads do not split), grep-c 2.0 (kwset SIMD outlier,
+not the eight-grid yardstick), C malloc-copy seq-read
+84.5 / seq-index 120.0 / par8 99.2 (copy-bound, not
+comparable: sagrep ReadFile mmaps >=64KiB).
+-r -c shapes: sci sagrep 26.4 vs rg-j1 21.3 / rg-j8
+11.8; smalltree 73.4 vs rg-j8 22.4; small5000 83.8 vs
+rg-j8 45.4 -- gather-retain + seq scan, threads gap
+like -l pre-58421.
+det28b mmap C, load 4.8->5.1, median ms: sagrep-c-high
+62.2, sagrep-ic 64.3, rg-j1 73.9, C mm-read (fault-in
+touch) 17.7, mm-seq-index 51.2, mm-par2 31.1, mm-par4
+20.9, mm-par8 18.5; low (125 matches): sagrep 25.8,
+mm-seq 29.3, mm-par8 13.6. Layered: single-file -c is
+scan-bound over mmap; 8 chunk threads ceiling ~0.30x
+high / ~0.53x low vs sagrep seq.
+Design (JEV): (1) single-root -r -c (not -l):
+collectList names, >=2000 files parCountFiles 8
+workers (ReadFile + countLines + name:count pieces,
+ordered blocks), <2000 seqCountFiles fused, no text
+retention; file root name:count; walk errors stderr
+before stdout, exit 2. (2) single-source -c (one file
+or stdin, not -l, not -r): >=4MiB parCountText 8
+line-aligned chunk workers over the mmap text, else
+seq countLines; count only. Multi-file / -cl keep old
+gather path exactly. countLines = Index loop +
+IndexByte newline skip (same-line dedup by
+construction).
