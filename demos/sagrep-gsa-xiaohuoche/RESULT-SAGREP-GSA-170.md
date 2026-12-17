@@ -3191,3 +3191,66 @@ loops or if-blocks (join-scope emit bug),
 return with live channels refused (inner block),
 needle/root bound per worker via [:] copies,
 channel range int/bool only (sentinel recv).
+
+## Segment 58241 5000-r residual (complete)
+
+Implementation (main.go only; no sci/gosla change):
+single-root -r plain/-n/-i branch (multi-root keeps
+old gather path exactly: file roots first, dir roots
+stack-reversed -- parmix2 cmp caught argv-order
+divergence). Shape gate: >=64 top-level subdirs and
+root files <= subdirs -> parRoot: root-files phase
+then subtrees phase, each partitioned into 8
+contiguous ranges over 8 goroutine workers
+(unrolled go/make(chan), ordered stdout/binary/
+error blocks, binary messages deferred until both
+phases so walk errors precede them, walk-error
+flag in encoded phase result -> exit 2). Worker:
+names collect (DFS sorted, files before subdirs),
+ReadFile, binary precheck, generic scan into
+prefix/line pieces, joinParts concat16 groups +
+pairwise merge. Other shapes seqRoot fed from the
+branch's single ReadDir (second ReadDir of flat
+5000-entry root priced 1.13x; seqRoot gather order
+= old). Priced negatives: accumulator joinParts
+quadratic 31x flat 5000-r; per-match concat parts
+and se-accumulator flush both worse than pieces on
+dense shapes; parallel flat 5000-r 1.45-1.67x and
+sci-r 1.58-2.16x under load 6-10 (generic block
+scan CPU + contention vs scanMulti writev) -- hence
+shape gate; 4 workers worse than 8. Slice-param
+append move-out panics plugin
+(countIdentifierUsesExcept); multi-return refused.
+
+Verification: p_new26 probe 5 shapes byte-equal vs
+go oracle (bintree plain/-n/-i, smalltree,
+small5000); old/new cmp 122 CMP-OK standard set +
+NUL/binary battery + parallel battery (binary
+tree plain/-n/-i, mixed roots both orders, missing
+root rc2, small root, trailing slash, dot root,
+-r -c/-l); verify 43/44 S1 only (probe 25/26,
+probe2 13/13, check SPEC-FAIL S1); go test
+./cmd/gosla PASS 294.1s (no gosla change).
+
+Same-window interleaved 16 discard-first, load
+9.7->8.6: smalltree 0.578x median/0.591x min,
+5000r flat 1.004/0.956, sci-r 0.915/0.943, other
+cells ~parity (medians 0.85-1.06 load noise).
+Eight-grid repeats 15, load 8.4->10.4: low
+43.5ms/1.00x rg, high 295.7/1.36x, -c 121.9/0.97x,
+-i 206.2/0.86x, sci-r 36.4/2.08x, 5000-r
+42.3/1.48x (old 71.3/2.49x same window; entering
+199.7/2.34x load ~3), -l 26.4/2.26x, --files
+5.83/0.66x. No grep/bgrep tie, no reward claim
+(high load).
+
+Residuals: dense-match/large-file -r shapes stay
+sequential (generic block scan vs scanMulti
+writev; worker capture of scanMulti output needs
+fd/writev-block surface); -c/-l/--files threads
+ceiling; multi-root parallel (old gather order);
+ReadFile/policy (ruili); walk concat; S1; dense
+plain 512-cap gap; fold dense NUL span; windows
+dense Horspool; mmap fault-in; SIGBUS truncation;
+-i ASCII only; needle newline; i32 2GiB cap; exec
+floor; main fn-size 9042/10000.

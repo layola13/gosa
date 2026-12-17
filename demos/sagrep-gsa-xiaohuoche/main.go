@@ -741,6 +741,549 @@ func scanSource(text string, needle string, nameLines string, multi bool, flagN 
 	return count
 }
 
+
+// 58241 parallel -r: det26 priced 5000-r at single-thread
+// parity with rg -j1 / C full (ReadFile floor ~200ms/5000
+// files dominates, walk ~11ms); the 2.34x eight-grid gap
+// is rg -j8 threads. Each dir root's sorted top-level
+// entries split into 8 contiguous ranges; workers walk +
+// read + scan their range into ordered output blocks
+// (stdout block, binary-message block, walk-error block,
+// count), main writes blocks in range order, errors
+// before binary messages (gather-first order). Per-file
+// unbuffered channel dispatch was priced worse than
+// sequential (rendezvous); partition has no per-file
+// channel traffic. Gosla constraints: go/make(chan) not
+// in loops or if-blocks, no return with live channels
+// (inner block), root/needle bound per worker via [:].
+func dirPrefix(dir string) string {
+	prefix := dir + "/"
+	if len(dir) > 1 {
+		if dir[len(dir)-1] == 47 {
+			prefix = dir[:len(dir)-1] + "/"
+		}
+	}
+	if dir == "/" {
+		prefix = "/"
+	}
+	return prefix
+}
+
+// joinParts: concat16 groups then pairwise merge.
+// Accumulator join (block = block + ...) copies the
+// growing block per group -- quadratic, priced 31x
+// regression on flat 5000-r (50000 parts) same-window.
+func joinParts(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	blocks := []string{}
+	i := 0
+	for i+16 <= len(parts) {
+		blocks = append(blocks, parts[i]+parts[i+1]+parts[i+2]+parts[i+3]+parts[i+4]+parts[i+5]+parts[i+6]+parts[i+7]+parts[i+8]+parts[i+9]+parts[i+10]+parts[i+11]+parts[i+12]+parts[i+13]+parts[i+14]+parts[i+15])
+		i = i + 16
+	}
+	for i < len(parts) {
+		blocks = append(blocks, parts[i])
+		i = i + 1
+	}
+	cur := blocks
+	for len(cur) > 1 {
+		next := []string{}
+		j := 0
+		for j+1 < len(cur) {
+			next = append(next, cur[j]+cur[j+1])
+			j = j + 2
+		}
+		if j < len(cur) {
+			next = append(next, cur[j])
+		}
+		cur = next
+	}
+	return cur[0]
+}
+
+func workerRange(root string, lo int, hi int, mode int, needle string, flagN bool, flagI bool, out chan string, binOut chan string, errOut chan string, cntOut chan int) {
+	binParts := []string{}
+	errParts := []string{}
+	names := []string{}
+	count := 0
+	entries, err := os.ReadDir(root)
+	if err == nil {
+		prefix := dirPrefix(root)
+		ei := 0
+		ki := 0
+		for ei < len(entries) {
+			isDir := entries[ei].IsDir()
+			if (mode == 1 && !isDir) || (mode == 0 && isDir) {
+				ei = ei + 1
+				continue
+			}
+			ki = ki + 1
+			if ki <= lo || ki > hi {
+				ei = ei + 1
+				continue
+			}
+			if isDir {
+				stack := []string{}
+				stack = append(stack, prefix+entries[ei].Name())
+				stackTop := 1
+				for stackTop > 0 {
+					stackTop = stackTop - 1
+					dir := stack[stackTop]
+					sub, serr := os.ReadDir(dir)
+					if serr != nil {
+						errParts = append(errParts, "sagrep: "+dir+": Permission denied\n")
+					} else {
+						sp := dirPrefix(dir)
+						subdirs := []string{}
+						si := 0
+						for si < len(sub) {
+							if sub[si].IsDir() {
+								subdirs = append(subdirs, sp+sub[si].Name())
+							} else {
+								names = append(names, sp+sub[si].Name())
+							}
+							si = si + 1
+						}
+						di := len(subdirs)
+						for di > 0 {
+							di = di - 1
+							if stackTop < len(stack) {
+								stack[stackTop] = subdirs[di]
+							} else {
+								stack = append(stack, subdirs[di])
+							}
+							stackTop = stackTop + 1
+						}
+					}
+				}
+			} else {
+				names = append(names, prefix+entries[ei].Name())
+			}
+			ei = ei + 1
+		}
+	}
+	parts := []string{}
+	ni := 0
+	for ni < len(names) {
+		path := names[ni]
+		data, ferr := os.ReadFile(path)
+		if ferr == nil {
+			text := string(data)
+			search := text
+			if flagI {
+				search = strings.ToLower(text)
+			}
+			binary := strings.Index(text, string([]byte{0})) >= 0
+			prefix := path + ":"
+			fileCount := 0
+			pos := 0
+			ln := 1
+			lnPos := 0
+			for {
+				rel := strings.Index(search[pos:], needle)
+				if rel < 0 {
+					break
+				}
+				m := pos + rel
+				fileCount = fileCount + 1
+				if binary {
+					break
+				}
+				nl := strings.Index(text[m:], "\n")
+				end := len(text)
+				if nl >= 0 {
+					end = m + nl
+				}
+				start := strings.LastIndexByte(text[:m], 10) + 1
+				if flagN {
+					for lnPos < start {
+						r2 := strings.Index(text[lnPos:], "\n")
+						if r2 < 0 {
+							lnPos = start
+						} else if lnPos+r2 < start {
+							ln = ln + 1
+							lnPos = lnPos + r2 + 1
+						} else {
+							lnPos = start
+						}
+					}
+					parts = append(parts, prefix)
+					parts = append(parts, itoa(ln))
+					parts = append(parts, ":")
+					if nl >= 0 {
+						parts = append(parts, text[start:end+1])
+					} else {
+						parts = append(parts, text[start:end]+"\n")
+					}
+				} else {
+					parts = append(parts, prefix)
+					if nl >= 0 {
+						parts = append(parts, text[start:end+1])
+					} else {
+						parts = append(parts, text[start:end]+"\n")
+					}
+				}
+				if nl < 0 {
+					break
+				}
+				pos = end + 1
+			}
+			if binary && fileCount > 0 {
+				binParts = append(binParts, "Binary file "+path+" matches\n")
+			}
+			count = count + fileCount
+		}
+		ni = ni + 1
+	}
+	out <- joinParts(parts)
+	binOut <- joinParts(binParts)
+	errOut <- joinParts(errParts)
+	cntOut <- count
+}
+
+// parPhase returns "count,errFlag\n"+binaryBlock: binary
+// messages are deferred by parRoot until both phases
+// done so walk errors precede them (gather-first order);
+// errFlag propagates subtree walk errors to the exit code.
+func parPhase(root string, n int, mode int, needle string, flagN bool, flagI bool) string {
+	per := (n + 7) / 8
+	result := ""
+	{
+		o1 := make(chan string)
+		o2 := make(chan string)
+		o3 := make(chan string)
+		o4 := make(chan string)
+		o5 := make(chan string)
+		o6 := make(chan string)
+		o7 := make(chan string)
+		o8 := make(chan string)
+		b1 := make(chan string)
+		b2 := make(chan string)
+		b3 := make(chan string)
+		b4 := make(chan string)
+		b5 := make(chan string)
+		b6 := make(chan string)
+		b7 := make(chan string)
+		b8 := make(chan string)
+		e1 := make(chan string)
+		e2 := make(chan string)
+		e3 := make(chan string)
+		e4 := make(chan string)
+		e5 := make(chan string)
+		e6 := make(chan string)
+		e7 := make(chan string)
+		e8 := make(chan string)
+		c1 := make(chan int)
+		c2 := make(chan int)
+		c3 := make(chan int)
+		c4 := make(chan int)
+		c5 := make(chan int)
+		c6 := make(chan int)
+		c7 := make(chan int)
+		c8 := make(chan int)
+		r1 := root[:]
+		r2 := root[:]
+		r3 := root[:]
+		r4 := root[:]
+		r5 := root[:]
+		r6 := root[:]
+		r7 := root[:]
+		r8 := root[:]
+		n1 := needle[:]
+		n2 := needle[:]
+		n3 := needle[:]
+		n4 := needle[:]
+		n5 := needle[:]
+		n6 := needle[:]
+		n7 := needle[:]
+		n8 := needle[:]
+		go workerRange(r1, 0, per, mode, n1, flagN, flagI, o1, b1, e1, c1)
+		go workerRange(r2, per, per*2, mode, n2, flagN, flagI, o2, b2, e2, c2)
+		go workerRange(r3, per*2, per*3, mode, n3, flagN, flagI, o3, b3, e3, c3)
+		go workerRange(r4, per*3, per*4, mode, n4, flagN, flagI, o4, b4, e4, c4)
+		go workerRange(r5, per*4, per*5, mode, n5, flagN, flagI, o5, b5, e5, c5)
+		go workerRange(r6, per*5, per*6, mode, n6, flagN, flagI, o6, b6, e6, c6)
+		go workerRange(r7, per*6, per*7, mode, n7, flagN, flagI, o7, b7, e7, c7)
+		go workerRange(r8, per*7, per*8, mode, n8, flagN, flagI, o8, b8, e8, c8)
+		s1 := <-o1
+		t1 := <-b1
+		u1 := <-e1
+		v1 := <-c1
+		s2 := <-o2
+		t2 := <-b2
+		u2 := <-e2
+		v2 := <-c2
+		s3 := <-o3
+		t3 := <-b3
+		u3 := <-e3
+		v3 := <-c3
+		s4 := <-o4
+		t4 := <-b4
+		u4 := <-e4
+		v4 := <-c4
+		s5 := <-o5
+		t5 := <-b5
+		u5 := <-e5
+		v5 := <-c5
+		s6 := <-o6
+		t6 := <-b6
+		u6 := <-e6
+		v6 := <-c6
+		s7 := <-o7
+		t7 := <-b7
+		u7 := <-e7
+		v7 := <-c7
+		s8 := <-o8
+		t8 := <-b8
+		u8 := <-e8
+		v8 := <-c8
+		if len(u1) > 0 {
+			os.Stderr.WriteString(u1)
+		}
+		if len(u2) > 0 {
+			os.Stderr.WriteString(u2)
+		}
+		if len(u3) > 0 {
+			os.Stderr.WriteString(u3)
+		}
+		if len(u4) > 0 {
+			os.Stderr.WriteString(u4)
+		}
+		if len(u5) > 0 {
+			os.Stderr.WriteString(u5)
+		}
+		if len(u6) > 0 {
+			os.Stderr.WriteString(u6)
+		}
+		if len(u7) > 0 {
+			os.Stderr.WriteString(u7)
+		}
+		if len(u8) > 0 {
+			os.Stderr.WriteString(u8)
+		}
+		os.Stdout.WriteString(s1)
+		os.Stdout.WriteString(s2)
+		os.Stdout.WriteString(s3)
+		os.Stdout.WriteString(s4)
+		os.Stdout.WriteString(s5)
+		os.Stdout.WriteString(s6)
+		os.Stdout.WriteString(s7)
+		os.Stdout.WriteString(s8)
+		errFlag := 0
+		if len(u1)+len(u2)+len(u3)+len(u4)+len(u5)+len(u6)+len(u7)+len(u8) > 0 {
+			errFlag = 1
+		}
+		result = itoa(v1+v2+v3+v4+v5+v6+v7+v8) + "," + itoa(errFlag) + "\n" + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8
+	}
+	return result
+}
+
+func hdrCount(s string) int {
+	n := 0
+	i := 0
+	for i < len(s) && s[i] != 44 {
+		n = n*10 + int(s[i]) - 48
+		i = i + 1
+	}
+	return n
+}
+
+func hdrErr(s string) bool {
+	i := 0
+	for i < len(s) && s[i] != 44 {
+		i = i + 1
+	}
+	return i+1 < len(s) && s[i+1] == 49
+}
+
+func hdrBin(s string) string {
+	i := 0
+	for i < len(s) && s[i] != 10 {
+		i = i + 1
+	}
+	if i+1 >= len(s) {
+		return ""
+	}
+	return s[i+1:]
+}
+
+
+// parRoot: root files first (old gather order), then dir
+// subtrees; each phase partitioned over 8 workers.
+func parRoot(root string, nFiles int, nDirs int, needle string, flagN bool, flagI bool) int {
+	total := 0
+	hadError := false
+	binBlock := ""
+	if nFiles > 0 {
+		r := root[:]
+		n := needle[:]
+		res := parPhase(r, nFiles, 0, n, flagN, flagI)
+		total = total + hdrCount(res)
+		if hdrErr(res) {
+			hadError = true
+		}
+		binBlock = binBlock + hdrBin(res)
+	}
+	if nDirs > 0 {
+		r := root[:]
+		n := needle[:]
+		res := parPhase(r, nDirs, 1, n, flagN, flagI)
+		total = total + hdrCount(res)
+		if hdrErr(res) {
+			hadError = true
+		}
+		binBlock = binBlock + hdrBin(res)
+	}
+	if len(binBlock) > 0 {
+		os.Stderr.WriteString(binBlock)
+	}
+	if hadError {
+		return -total - 1
+	}
+	return total
+}
+
+// seqRoot: sequential -r over one dir root, gather-then-
+// scan order identical to the main gather path. Root
+// files/dirs come from the branch's single ReadDir (a
+// second ReadDir of a flat 5000-entry root priced 1.13x
+// same-window). Returns count, negated-1 on walk error.
+func seqRoot(rootFiles []string, rootDirs []string, needle string, flagN bool, flagI bool, nul string) int {
+	names := []string{}
+	texts := []string{}
+	binaries := []bool{}
+	hadError := false
+	fi := 0
+	for fi < len(rootFiles) {
+		path := rootFiles[fi]
+		data, ferr := os.ReadFile(path)
+		if ferr == nil {
+			names = append(names, path)
+			txt := string(data)
+			texts = append(texts, txt)
+			binaries = append(binaries, strings.Index(txt, nul) >= 0)
+		}
+		fi = fi + 1
+	}
+	di0 := 0
+	for di0 < len(rootDirs) {
+		stack := []string{}
+		stack = append(stack, rootDirs[di0])
+		stackTop := 1
+		for stackTop > 0 {
+			stackTop = stackTop - 1
+			dir := stack[stackTop]
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				errPath(dir, "Permission denied")
+				hadError = true
+			} else {
+				prefix := dirPrefix(dir)
+				subdirs := []string{}
+				ei := 0
+				for ei < len(entries) {
+					if entries[ei].IsDir() {
+						subdirs = append(subdirs, prefix+entries[ei].Name())
+					} else {
+						path := prefix + entries[ei].Name()
+						data, ferr := os.ReadFile(path)
+						if ferr == nil {
+							names = append(names, path)
+							txt := string(data)
+							texts = append(texts, txt)
+							binaries = append(binaries, strings.Index(txt, nul) >= 0)
+						}
+					}
+					ei = ei + 1
+				}
+				di := len(subdirs)
+				for di > 0 {
+					di = di - 1
+					if stackTop < len(stack) {
+						stack[stackTop] = subdirs[di]
+					} else {
+						stack = append(stack, subdirs[di])
+					}
+					stackTop = stackTop + 1
+				}
+			}
+		}
+		di0 = di0 + 1
+	}
+	count := 0
+	si := 0
+	for si < len(names) {
+		r := scanSource(texts[si], needle, names[si], true, flagN, false, false, binaries[si], flagI)
+		if r < 0 {
+			fmt.Fprintf(os.Stderr, "Binary file %s matches\n", names[si])
+			count = count - r
+		} else {
+			count = count + r
+		}
+		si = si + 1
+	}
+	if hadError {
+		return -count - 1
+	}
+	return count
+}
+
+
+// parBranch: single-root -r plain/-n/-i. Returns match
+// count, negated-1 when an error occurred. Shape gate
+// (same-window priced): parallel wins read-latency-bound
+// many-subtree small-file roots (smalltree 0.52-0.71x)
+// but loses dense-match flat/large-file roots (5000r
+// 1.45-1.67x, sci-r 1.58-2.16x under load: generic
+// block scan CPU + contention vs scanMulti writev);
+// those keep seqRoot = old gather order, fed from this
+// single ReadDir (second ReadDir of flat root = 1.13x).
+func parBranch(root string, needle string, flagN bool, flagI bool, nul string) int {
+	kind := statKind(root)
+	if kind == 0 {
+		errPath(root, "No such file or directory")
+		return -1
+	}
+	if kind == 1 || readDirOK(root) {
+		entries, rerr := os.ReadDir(root)
+		if rerr != nil {
+			errPath(root, "Permission denied")
+			return -1
+		}
+		rootFiles := []string{}
+		rootDirs := []string{}
+		prefix := dirPrefix(root)
+		ei := 0
+		for ei < len(entries) {
+			if entries[ei].IsDir() {
+				rootDirs = append(rootDirs, prefix+entries[ei].Name())
+			} else {
+				rootFiles = append(rootFiles, prefix+entries[ei].Name())
+			}
+			ei = ei + 1
+		}
+		if len(rootDirs) >= 64 && len(rootFiles) <= len(rootDirs) {
+			return parRoot(root, len(rootFiles), len(rootDirs), needle, flagN, flagI)
+		}
+		return seqRoot(rootFiles, rootDirs, needle, flagN, flagI, nul)
+	}
+	data, ferr := os.ReadFile(root)
+	if ferr != nil {
+		errPath(root, "Permission denied")
+		return -1
+	}
+	txt := string(data)
+	bin := strings.Index(txt, nul) >= 0
+	r := scanSource(txt, needle, root, true, flagN, false, false, bin, flagI)
+	if r < 0 {
+		fmt.Fprintf(os.Stderr, "Binary file %s matches\n", root)
+		r = -r
+	}
+	return r
+}
+
 func main() {
 	args := os.Args
 	flagN := false
@@ -813,6 +1356,24 @@ func main() {
 	// binary inside its fused scan; other shapes keep the
 	// caller precheck.
 	needBinary := !flagC && !flagL && (flagN || flagR || len(fileIdxs) > 1)
+
+	// 58241 parallel -r branch (plain/-n/-i), single root
+	// only: multi-root keeps the old gather path exactly
+	// (file roots first, dir roots stack-reversed).
+	if flagR && !flagC && !flagL && len(fileIdxs) <= 1 {
+		root := "."
+		if len(fileIdxs) > 0 {
+			root = args[fileIdxs[0]]
+		}
+		r := parBranch(root, needle, flagN, flagI, nulNeedle)
+		if r < 0 {
+			os.Exit(2)
+		}
+		if r > 0 {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	// Gather sources first so the scan exists once. names[k] is the
 	// display name ("" for implicit stdin), texts[k] the content.
 	names := []string{}
