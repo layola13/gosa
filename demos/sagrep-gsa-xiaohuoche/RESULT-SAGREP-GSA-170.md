@@ -3578,3 +3578,39 @@ once + parScan range-only clones, 8 workers,
 generic pieces, ordered stdout/binary blocks;
 paired pricing decides keep/revert. sci-r/-l
 untouched (policy floor), high/low untouched.
+
+## Segment 58924 negative-grid (complete)
+
+Implementation (main.go only): multi-root -r
+plain/-n/-i fused multiBranch scan-inline in exact
+gather order (file roots argv order first, dir roots
+stack-reversed DFS, files before subdirs), no texts
+retention, binary deferred after walk. Determination
+DM 59280, checkpoint gosa dca623d4 / sala b33f4b0a.
+Priced negative: flat parScan range-only clones
+(rootFiles>=2000) paired 5000r 2.06x / -n 2.40x /
+-i 1.89x worse (generic pieces per match vs
+scanSource specialized), reverted. sci-r/-l floor
+remains ReadFile/policy (ruili); high/low untouched.
+
+Verification: old/new 177 CMP-OK (168 standard +
+9 multi-root shapes incl missing/binary/dup);
+verify 43/44 S1 only (probe 25/26, probe2 13/13,
+check SPEC-FAIL S1); go test ./cmd/gosla PASS
+101.9s. Main fn-size 9592/10000.
+
+Timing: paired ABAB 40 rounds load ~12.2:
+multi-sci-tree 0.998, multi-tree-sci 0.979,
+multi-file-dir 0.959, multi-5000-5000 0.903,
+5000r 1.014, scir 0.965, high 1.035 (untouched,
+layout). Eight-grid repeats 15, load 11.7->11.0:
+low 49.0ms/1.03x rg, high 254.5/1.01x, -c
+54.7/0.42x, -i 266.9/0.99x, sci-r 53.8/1.75x,
+5000-r 65.8/1.41x, -l 34.0/1.81x, --files
+5.5/0.41x. No grep/bgrep tie or reward claim
+(high load; sci-r/-l/5000-r >1.4x rg).
+
+Residuals: sci-shape ReadFile/policy floor;
+dense-match -r sequential (worker capture surface
+missing); multi-root -l/-c gather; walk concat;
+S1; main fn-size 9592/10000; layout regressions.

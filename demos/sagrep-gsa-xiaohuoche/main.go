@@ -1596,6 +1596,108 @@ func parBranch(root string, needle string, flagN bool, flagI bool, nul string) i
 	return r
 }
 
+// 58924 negative-grid: multi-root -r plain/-n/-i fused
+// scan-inline in exact gather order (file roots argv
+// order first, dir roots stack-reversed DFS, files
+// before subdirs), no texts retention, binary messages
+// deferred after walk (gather-first stderr order).
+// Returns count, negated-1 on error.
+func multiBranch(roots []string, needle string, flagN bool, flagI bool, nul string) int {
+	count := 0
+	hadError := false
+	binBlock := ""
+	stack := []string{}
+	stackTop := 0
+	fi := 0
+	for fi < len(roots) {
+		root := roots[fi]
+		kind := statKind(root[:])
+		if kind == 0 {
+			errPath(root[:], "No such file or directory")
+			hadError = true
+		} else if kind == 1 {
+			if stackTop < len(stack) {
+				stack[stackTop] = root[:]
+			} else {
+				stack = append(stack, root[:])
+			}
+			stackTop = stackTop + 1
+		} else if readDirOK(root[:]) {
+			if stackTop < len(stack) {
+				stack[stackTop] = root[:]
+			} else {
+				stack = append(stack, root[:])
+			}
+			stackTop = stackTop + 1
+		} else {
+			data, ferr := os.ReadFile(root[:])
+			if ferr != nil {
+				errPath(root[:], "Permission denied")
+				hadError = true
+			} else {
+				txt := string(data)
+				r := scanSource(txt, needle, root[:], true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+				if r < 0 {
+					binBlock = binBlock + "Binary file " + root[:] + " matches\n"
+					count = count - r
+				} else {
+					count = count + r
+				}
+			}
+		}
+		fi = fi + 1
+	}
+	for stackTop > 0 {
+		stackTop = stackTop - 1
+		dir := stack[stackTop]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			errPath(dir, "Permission denied")
+			hadError = true
+		} else {
+			prefix := dirPrefix(dir)
+			subdirs := []string{}
+			ei := 0
+			for ei < len(entries) {
+				if entries[ei].IsDir() {
+					subdirs = append(subdirs, prefix+entries[ei].Name())
+				} else {
+					path := prefix + entries[ei].Name()
+					data, ferr := os.ReadFile(path)
+					if ferr == nil {
+						txt := string(data)
+						r := scanSource(txt, needle, path, true, flagN, false, false, strings.Index(txt, nul) >= 0, flagI)
+						if r < 0 {
+							binBlock = binBlock + "Binary file " + path + " matches\n"
+							count = count - r
+						} else {
+							count = count + r
+						}
+					}
+				}
+				ei = ei + 1
+			}
+			si2 := len(subdirs)
+			for si2 > 0 {
+				si2 = si2 - 1
+				if stackTop < len(stack) {
+					stack[stackTop] = subdirs[si2]
+				} else {
+					stack = append(stack, subdirs[si2])
+				}
+				stackTop = stackTop + 1
+			}
+		}
+	}
+	if len(binBlock) > 0 {
+		os.Stderr.WriteString(binBlock)
+	}
+	if hadError {
+		return -count - 1
+	}
+	return count
+}
+
 func main() {
 	args := os.Args
 	flagN := false
@@ -1688,6 +1790,22 @@ func main() {
 	}
 	if flagC && !flagL && !flagFiles && len(fileIdxs) <= 1 {
 		os.Exit(countDispatch(args, fileIdxs, needle, flagI, flagR))
+	}
+	if flagR && !flagC && !flagL && len(fileIdxs) > 1 {
+		roots := []string{}
+		ri := 0
+		for ri < len(fileIdxs) {
+			roots = append(roots, args[fileIdxs[ri]])
+			ri = ri + 1
+		}
+		r := multiBranch(roots, needle, flagN, flagI, nulNeedle)
+		if r < 0 {
+			os.Exit(2)
+		}
+		if r > 0 {
+			os.Exit(0)
+		}
+		os.Exit(1)
 	}
 	if flagR && !flagC && !flagL && len(fileIdxs) <= 1 {
 		root := "."
