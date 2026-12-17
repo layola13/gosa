@@ -1,0 +1,13 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sla_std/str.sla"
+@import "sa_std/tree_sitter/ts_unicode.sai"
+
+// Muse 53576 probe: referencing sa_unicode_normalize must keep the
+// ICU chain linked. NFD query length of U+00E9 is 3 bytes
+// (e + combining acute); exit code carries it.
+fn main() -> i32 {
+    let s: Str = "é";
+    let n: i64 = sa_unicode_normalize(s.ptr, s.len, 1, s.ptr, 0);
+    return n as i32;
+}

@@ -1,0 +1,20 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/io/io.sai"
+
+fn main() -> i32 {
+    let stdin: u64 = sa_io_stdin();
+    let buf: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let n: u64 = 0;
+    let rc: i32 = sa_io_read(stdin, &buf, 8, &n);
+    println("rc={} n={}", rc, n);
+    println("b0={} b1={} b7={}", buf[0], buf[1], buf[7]);
+    let n2: u64 = 0;
+    let rc2: i32 = sa_io_read(stdin, &buf, 8, &n2);
+    println("rc2={} n2={}", rc2, n2);
+    println("b0={} b1={} b2={}", buf[0], buf[1], buf[2]);
+    let n3: u64 = 0;
+    let rc3: i32 = sa_io_read(stdin, &buf, 8, &n3);
+    println("rc3={} n3={}", rc3, n3);
+    return 0;
+}

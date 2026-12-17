@@ -1,0 +1,7 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+fn main() -> i32 {
+    println("returning 3");
+    return 3;
+}

@@ -1,0 +1,10 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/os/process.sai"
+
+fn main() -> i32 {
+    println("before exit");
+    sa_sys_exit(3);
+    println("after exit");
+    return 0;
+}

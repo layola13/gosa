@@ -1,0 +1,15 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/os/env.sai"
+@import "sa_std/string.sa"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let buf: u64 = sa_env_args_json();
+    let n: u64 = sa_env_buffer_len(buf);
+    let p = sa_env_buffer_data(buf);
+    let s: Str = Str { ptr: p as u64, len: n };
+    str_println(s);
+    println("{}", sa_env_argc());
+    return 0;
+}

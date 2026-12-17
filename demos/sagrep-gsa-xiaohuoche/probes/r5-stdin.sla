@@ -1,0 +1,19 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/io/io.sai"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let stdin: u64 = sa_io_stdin();
+    println("stdin={}", stdin);
+    let h: u64 = 0;
+    let rc: i32 = sa_io_read_line(stdin, 4096, &h);
+    println("rc={} h={}", rc, h);
+    if h != 0 {
+        let len: u64 = sa_io_buffer_len(h);
+        println("len={}", len);
+        let ptr = sa_io_buffer_data(h);
+        str_println(Str { ptr: ptr as u64, len: len });
+    };
+    return 0;
+}

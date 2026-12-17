@@ -1,0 +1,201 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/string.sa"
+@import "sla_std/str.sla"
+@import "sa_std/vec.sa"
+@import "sa_std/vec_packed.sla"
+
+// Index body variants on in-memory 10MB hay (80B lines, hit every
+// other line starts with needle-xyz; 62500 matches).
+// MODE: 1 native sa_string_index_of loop, 2 helper replica
+// (str_byte_at Horspool, skip rebuilt per match like helper),
+// 3 Vec<u8> Horspool, 4 str_byte_at newline count,
+// 5 native single-byte index_of newline loop,
+// 6 Vec index newline count, 7 native absent needle once.
+const MODE: u64 = 1;
+
+fn build_hay() -> Vec<u8> {
+    let hit: Str = Str { ptr: STR_PTR("needle-xyz lorem ipsum dolor sit amet, consectetur adipiscing elit. 1234567890\n") as u64, len: STR_LEN("needle-xyz lorem ipsum dolor sit amet, consectetur adipiscing elit. 1234567890\n") };
+    let miss: Str = Str { ptr: STR_PTR("0123456789 lorem ipsum dolor sit amet, consectetur adipiscing elit. 1234567890\n") as u64, len: STR_LEN("0123456789 lorem ipsum dolor sit amet, consectetur adipiscing elit. 1234567890\n") };
+    let out: Vec<u8> = Vec::new();
+    let i: u64 = 0;
+    while i < 62500 {
+        out = sa_vec_u8_extend_packed(out, hit.ptr as ptr, hit.len);
+        out = sa_vec_u8_extend_packed(out, miss.ptr as ptr, miss.len);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn needle_str() -> Str {
+    return Str { ptr: STR_PTR("needle-xyz") as u64, len: STR_LEN("needle-xyz") };
+}
+
+fn mode1() -> u64 {
+    let hay: Str = str_from_bytes_v(build_hay());
+    let needle: Str = needle_str();
+    let hn: u64 = str_len(hay);
+    let nn: u64 = str_len(needle);
+    let count: u64 = 0;
+    let pos: u64 = 0;
+    while pos + nn <= hn {
+        let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(needle), nn, pos);
+        if r < 0 {
+            break;
+        };
+        count = count + 1;
+        pos = r as u64 + nn;
+    }
+    return count;
+}
+
+fn mode2() -> u64 {
+    let hay: Str = str_from_bytes_v(build_hay());
+    let needle: Str = needle_str();
+    let hn: u64 = str_len(hay);
+    let nn: u64 = str_len(needle);
+    let count: u64 = 0;
+    let pos: u64 = 0;
+    while pos + nn <= hn {
+        let skip: [u64; 256] = [nn; 256];
+        let j: u64 = 0;
+        while j + 1 < nn {
+            skip[str_byte_at(needle, j) as u64] = nn - 1 - j;
+            j = j + 1;
+        }
+        let p: u64 = pos;
+        let found: i64 = -1;
+        while p + nn <= hn {
+            let k: u64 = nn;
+            let ok: bool = true;
+            while k > 0 {
+                k = k - 1;
+                if str_byte_at(hay, p + k) != str_byte_at(needle, k) {
+                    ok = false;
+                    break;
+                };
+            }
+            if ok {
+                found = p as i64;
+                break;
+            };
+            p = p + skip[str_byte_at(hay, p + nn - 1) as u64];
+        }
+        if found < 0 {
+            break;
+        };
+        count = count + 1;
+        pos = found as u64 + nn;
+    }
+    return count;
+}
+
+fn mode3() -> u64 {
+    let data = build_hay();
+    let needle: Str = needle_str();
+    let dn = len(data);
+    let nn: u64 = str_len(needle);
+    let skip: [u64; 256] = [nn; 256];
+    let j: u64 = 0;
+    while j + 1 < nn {
+        skip[str_byte_at(needle, j) as u64] = nn - 1 - j;
+        j = j + 1;
+    }
+    let count: u64 = 0;
+    let pos: u64 = 0;
+    while pos + nn <= dn {
+        let k: u64 = nn;
+        let ok: bool = true;
+        while k > 0 {
+            k = k - 1;
+            if data[pos + k] != str_byte_at(needle, k) {
+                ok = false;
+                break;
+            };
+        }
+        if ok {
+            count = count + 1;
+            pos = pos + nn;
+        } else {
+            pos = pos + skip[data[pos + nn - 1] as u64];
+        };
+    }
+    return count;
+}
+
+fn mode4() -> u64 {
+    let hay: Str = str_from_bytes_v(build_hay());
+    let hn: u64 = str_len(hay);
+    let count: u64 = 0;
+    let i: u64 = 0;
+    while i < hn {
+        if str_byte_at(hay, i) == 10 {
+            count = count + 1;
+        };
+        i = i + 1;
+    }
+    return count;
+}
+
+fn mode5() -> u64 {
+    let hay: Str = str_from_bytes_v(build_hay());
+    let hn: u64 = str_len(hay);
+    let nl: Str = Str { ptr: STR_PTR("\n") as u64, len: 1 };
+    let count: u64 = 0;
+    let pos: u64 = 0;
+    while pos < hn {
+        let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(nl), 1, pos);
+        if r < 0 {
+            break;
+        };
+        count = count + 1;
+        pos = r as u64 + 1;
+    }
+    return count;
+}
+
+fn mode6() -> u64 {
+    let data = build_hay();
+    let dn = len(data);
+    let count: u64 = 0;
+    let i: u64 = 0;
+    while i < dn {
+        if data[i] == 10 {
+            count = count + 1;
+        };
+        i = i + 1;
+    }
+    return count;
+}
+
+fn mode7() -> u64 {
+    let hay: Str = str_from_bytes_v(build_hay());
+    let hn: u64 = str_len(hay);
+    let absent: Str = Str { ptr: STR_PTR("zzzz-absent-needle") as u64, len: STR_LEN("zzzz-absent-needle") };
+    let r: i32 = sa_string_index_of(STR_PTR(hay), hn, STR_PTR(absent), str_len(absent), 0);
+    if r < 0 {
+        return 0;
+    };
+    return r as u64;
+}
+
+fn main() -> i32 {
+    let count: u64 = 0;
+    if MODE == 1 {
+        count = mode1();
+    } else if MODE == 2 {
+        count = mode2();
+    } else if MODE == 3 {
+        count = mode3();
+    } else if MODE == 4 {
+        count = mode4();
+    } else if MODE == 5 {
+        count = mode5();
+    } else if MODE == 6 {
+        count = mode6();
+    } else if MODE == 7 {
+        count = mode7();
+    };
+    println("{} {}", MODE as i64, count as i64);
+    return 0;
+}

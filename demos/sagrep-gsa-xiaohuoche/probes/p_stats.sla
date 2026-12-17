@@ -1,0 +1,35 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/string/string/string.sai"
+@import "sa_std/string.sa"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let hay = "abc needle-xyz def needle-xyz ghi\nsecond line\n";
+    let needle = "needle-xyz";
+    let pos: i64 = 0;
+    let count: i64 = 0;
+    while true {
+        let rel = (sa_string_index_rel(STR_PTR(hay), STR_LEN(hay), STR_PTR(needle), STR_LEN(needle), pos as u64, false) as i64);
+        if (rel < 0) {
+            break;
+        };
+        let m = (pos + rel);
+        count = (count + 1);
+        let nl = (sa_string_index_rel(STR_PTR(hay), STR_LEN(hay), STR_PTR("\n"), STR_LEN("\n"), m as u64, false) as i64);
+        if (nl < 0) {
+            break;
+        };
+        pos = ((m + nl) + 1);
+    }
+    let fold_rel = (sa_string_index_rel(STR_PTR(hay), STR_LEN(hay), STR_PTR("NEEDLE-XYZ"), STR_LEN("NEEDLE-XYZ"), 0, true) as i64);
+    println(count);
+    println(fold_rel);
+    println(sa_string_index_stat(0) as i64);
+    println(sa_string_index_stat(1) as i64);
+    println(sa_string_index_stat(2) as i64);
+    println(sa_string_index_stat(3) as i64);
+    println(sa_string_index_stat(4) as i64);
+    println(sa_string_index_stat(5) as i64);
+    return 0;
+}

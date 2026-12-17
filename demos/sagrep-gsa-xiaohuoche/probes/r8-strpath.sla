@@ -1,0 +1,30 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/os/env.sai"
+@import "sa_std/io/file/fs.sai"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let s: Str = Str { ptr: STR_PTR("/media/vdb/xiaohuoche/gosla-io-unlock/scratch/r1-argc.sla") as u64, len: STR_LEN("/media/vdb/xiaohuoche/gosla-io-unlock/scratch/r1-argc.sla") };
+    let r: Result<u64, i32> = sa_fs_read_file(STR_PTR(s), STR_LEN(s), 1000000);
+    match r {
+        Ok(h) => {
+            println("str-path-ok len={}", sa_fs_read_buffer_len(h));
+        },
+        Err(e) => {
+            println("str-path-err={}", e);
+        },
+    };
+    let buf: u64 = sa_env_args_json();
+    let _ = sa_env_buffer_free(buf);
+    println("free-ok");
+    let n: i64 = 0;
+    while true {
+        n = n + 1;
+        if n >= 3 {
+            break;
+        };
+    }
+    println("while-true-ok n={}", n);
+    return 0;
+}

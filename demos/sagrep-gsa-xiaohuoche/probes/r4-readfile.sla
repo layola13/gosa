@@ -1,0 +1,32 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/io/file/fs.sai"
+@import "sla_std/str.sla"
+
+fn main() -> i32 {
+    let path: String = "/media/vdb/xiaohuoche/gosla-io-unlock/scratch/r1-argc.sla";
+    let r: Result<u64, i32> = sa_fs_read_file(STR_PTR(path), STR_LEN(path), 1099511627776);
+    match r {
+        Ok(h) => {
+            println("handle={}", h);
+            let len: u64 = sa_fs_read_buffer_len(h);
+            println("len={}", len);
+            let ptr = sa_fs_read_buffer_data(h);
+            str_println(Str { ptr: ptr as u64, len: len });
+        },
+        Err(e) => {
+            println("read failed e={}", e);
+        },
+    };
+    let missing: String = "/media/vdb/xiaohuoche/gosla-io-unlock/scratch/does-not-exist.txt";
+    let r2: Result<u64, i32> = sa_fs_read_file(STR_PTR(missing), STR_LEN(missing), 1099511627776);
+    match r2 {
+        Ok(h2) => {
+            println("missing handle={} (unexpected)", h2);
+        },
+        Err(e2) => {
+            println("missing err={}", e2);
+        },
+    };
+    return 0;
+}
