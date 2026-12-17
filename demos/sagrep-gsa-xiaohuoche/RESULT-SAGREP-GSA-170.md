@@ -3419,3 +3419,33 @@ dense-match -r sequential; multi-root parallel;
 walk concat; S1; main fn-size 9283/10000; nmulti
 layout regression ~1.05x median; grep-c kwset
 outlier (2.0ms) unexplained by threads.
+
+## Segment 58713 sci-r residual (pricing checkpoint)
+
+Entry: -c branch 91b4ae09 booked; sci-r eight-grid
+worst cell 33.5ms/2.07x rg (load 2.5->5.9). sci src
+= 507 files/9.9MB, 26 top subdirs (<64 parRoot gate),
+10833 matching lines, 1.40MB output. Path today:
+seqRoot gather-retain (names/texts/binaries vecs,
+NUL Index per file) then scanSource/scanMulti.
+det29 interleaved discard-first, load 7.0->8.1,
+median ms: sagrep-scir 35.2, -n 40.5, -i 43.6,
+rg-j1 25.8, rg-j8 16.6, grep-r 13.9; C layered:
+walk 3.0, seq-read 9.9, seq-nul 10.9, seq-scan
+14.0, seq-print (fused) 16.3, retain (gather all
+texts + NUL, then scan+print) 27.4, par2 14.9,
+par4 13.2, par8 12.3. Layered: walk 3.0 + read 6.9
++ nul 1.0 + scan 3.1 + print 2.3 = fused 16.3;
+gather-retain penalty +11.1 over fused (texts
+rescanned cold); parallel ceiling modest (par8
+0.75x fused, serial collect + read floor), and
+sagrep worker generic pieces priced 1.58-2.16x
+worse on sci shape in 58241.
+Design (JEV): fused seqRoot -- scan inline during
+walk in identical gather order (root files sorted,
+then subtrees DFS sorted), no names/texts/binaries
+retention, binary messages deferred to a block
+printed after walk (stderr order = walk errors then
+binary, as today), NUL Index per file kept (binary
+decision precedes line print). parRoot >=64 gate,
+multi-root gather, -l/-c branches untouched.
