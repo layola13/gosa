@@ -3280,3 +3280,55 @@ Index (fold ToLower) -> name pieces joinParts,
 ordered blocks, walk errors stderr before stdout,
 exit 2 on error; <64 sequential fused same order.
 Multi-root / -cl / non-r keep old path exactly.
+
+## Segment 58421 -l residual (complete)
+
+Implementation (main.go only; no sci/gosla change):
+single-root -r -l (not -c) listBranch: collectList
+names in old gather order (root files sorted, then
+subtrees DFS sorted), no text retention, walk errors
+stderr during collect before stdout, hadError encoded
+as leading "" name; >=2000 files parList 8 workers
+contiguous name ranges (inline names clones; a
+cloneStrings helper fn triggered sa import failure
+vec_packed.sla, inline clones fine), worker ReadFile
++ Index (fold ToLower) -> name pieces joinParts,
+ordered blocks; <2000 seqList fused. Multi-root /
+-cl / non-r keep old path exactly. Priced negatives:
+stride partition + bitmap merge (sci median worse
+under load, ltree worse); par4 <= par8; sci 507-file
+parallel parity-to-worse (collect+clone+contention),
+hence 2000 gate; seq fused sci ~parity vs gather.
+Channel recv order must match worker send order
+(out,bit,cnt deadlock found+fixed in stride variant).
+58553/58557 checked first-hand: Sunny low-gate
+eight-grid merge on 25024, not this segment's gate.
+
+Verification: p_new27 probe 6 shapes byte-equal vs
+go oracle (bintree plain/-i, smallroot, sci src,
+missing, file root); old/new 136 CMP-OK standard +
+NUL/binary + parallel + -l battery (li/ltree/l5000/
+lsmall/lslash/lbin/lbini/lmiss/lfile/lcl/lmulti/ln/
+lnomatch/ldot); verify 43/44 S1 only (probe 25/26,
+probe2 13/13, check SPEC-FAIL S1); go test
+./cmd/gosla PASS (cached; earlier 52.9s).
+
+Timing: det27b interleaved load ~8: sci -l parity
+median/min (33.7/32.3 vs old 33.8/32.4), ltree
+0.565x median, l5000 0.568x; same-window load
+7.5->7.9 ltree 0.679/0.697, l5000 0.688/0.589,
+other cells ~parity (medians load noise). Eight-
+grid repeats 15 load 10.5->11.0: low 43.8ms/1.05x
+rg, high 258.7/1.23x, -c 87.8/0.82x, -i 234.7/
+0.84x, sci-r 41.0/1.73x, 5000-r 53.7/1.41x, -l
+36.0/2.11x (old 31.9/1.87x same window, high load),
+--files 6.0/0.49x. No grep/bgrep tie, no reward
+claim (high load). Sci -l residual is ReadFile
+per-file overhead (ruili policy surface) + collect;
+C seq-full floor 11.2ms vs sagrep ~24-34 load-
+dependent.
+
+Residuals: sci-shape -l ReadFile/policy (ruili);
+-c threads ceiling; dense-match -r sequential;
+multi-root parallel; walk concat; S1; main fn-size
+9428/10000; cloneStrings import defect noted.
