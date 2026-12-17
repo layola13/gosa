@@ -3555,3 +3555,26 @@ Residuals: sci-shape ReadFile/policy floor
 (sci-r/-l/-c); dense-match -r sequential;
 multi-root parallel/gather-retain; walk concat;
 S1; main fn-size 9283/10000; nmulti/li layout.
+
+## Segment 58924 negative-grid (pricing checkpoint)
+
+Entry: 58811 branch adfce8b4 booked (Muse 59265).
+Negative cells eight-grid load 5.9->6.1: sci-r
+2.05x rg, -l 2.03x, 5000-r 1.78x, high 1.32x,
+low 1.22x. sci-r/-l floor is ReadFile/policy
+(ruili); 5000-r flat shape (5000 root files, 0
+subdirs, 50000 match lines) takes seqRoot fused
+(parRoot gate needs >=64 subdirs). det31
+interleaved discard-first load ~9.7->9.0,
+median/min ms: sagrep-5000r 113.6/101.2, -n
+111.2/99.1, treer 54.5/41.8, scir 33.9/28.4,
+rg-5000r-j8 73.3/57.9, rg-j1 209.4/178.1,
+grep-5000r 57.3/41.8; C flat walk 5.9/5.0,
+collect-scan 57.0/48.8 (hit-names print only,
+not 50000-line print), fused 56.6/44.7, par4
+30.4/24.0, par8 25.5/18.6. Design (JEV): flat
+root (rootFiles>=2000, rootDirs==0) collectList
+once + parScan range-only clones, 8 workers,
+generic pieces, ordered stdout/binary blocks;
+paired pricing decides keep/revert. sci-r/-l
+untouched (policy floor), high/low untouched.
