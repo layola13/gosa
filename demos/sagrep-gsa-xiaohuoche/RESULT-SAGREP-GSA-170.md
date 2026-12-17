@@ -3254,3 +3254,29 @@ plain 512-cap gap; fold dense NUL span; windows
 dense Horspool; mmap fault-in; SIGBUS truncation;
 -i ASCII only; needle newline; i32 2GiB cap; exec
 floor; main fn-size 9042/10000.
+
+## Segment 58421 -l residual (pricing checkpoint)
+
+Entry: 5000-r branch 4f57b673 booked into gosa main
+as 7db147a3 (demos subtree verbatim; FF impossible,
+diverged 44/25, main-only 25 gosla commits; DM
+58428). -l cell = sci src (507 files, 9.9MB, 26
+subdirs + 47 root files), needle allocator, 356
+hits. det27 interleaved discard-first, load
+5.3->5.3, median ms: sagrep-l 26.0, rg-j1 16.3,
+rg-j8 11.9, grep-l 12.7, sagrep --files 4.8,
+C walk 2.6, C seq-read 11.2, C seq-scan 11.1,
+C seq-full 11.2, C par4-files 8.6, C par8-files
+10.5 (mins 5.6/6.4). Layered: scan early-exit ~0
+(memmem), print ~0, read floor ~8.6 over walk;
+sagrep overhead vs C seq ~14.8 = gather-retain
+texts + per-file scanSource + appends. rg-j1 also
+beats sagrep: not threads only.
+Design (JEV): single-root -r -l (not -c) branch:
+collect names DFS sorted (old gather order), no
+text retention; >=64 files partition name list
+into 8 contiguous ranges, workers ReadFile +
+Index (fold ToLower) -> name pieces joinParts,
+ordered blocks, walk errors stderr before stdout,
+exit 2 on error; <64 sequential fused same order.
+Multi-root / -cl / non-r keep old path exactly.
