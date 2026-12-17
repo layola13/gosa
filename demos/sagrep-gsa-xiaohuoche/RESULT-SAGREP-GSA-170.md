@@ -3614,3 +3614,58 @@ Residuals: sci-shape ReadFile/policy floor;
 dense-match -r sequential (worker capture surface
 missing); multi-root -l/-c gather; walk concat;
 S1; main fn-size 9592/10000; layout regressions.
+
+## Segment 59342 sci-r floor / ruili surface (pricing checkpoint)
+
+Entry: 58924 booked (Muse 59342). DM scope: sci-r
+floor + ruili-surface pricing. det32 interleaved
+discard-first, load ~6.9->7.9, sci src 507 files /
+9.1MB / 10833 match lines / 356 hit files, median
+ms: sagrep --files 6.1, -l 29.3, -c 31.7, -r 35.6,
+-r nomatch 29.9; policy audit -l 28.5 / -r 33.3
+(allow ~= audit: gate/audit is NOT the floor;
+gateInContext allow returns immediately, fs.zig
+readWholeFileBuffer via fsPathContext clock+gate).
+Scoped allow-list read grant: -r returns 0 lines
+rc1/0 for every grant spelling tried (dir, dir/,
+dir/*, /) -- scoped policy breaks recursive walk
+entirely, ruili-surface correctness item, not the
+allow-mode perf floor. rg-r-j1 30.6, rg-r-j8 15.8,
+rg-l-j8 14.4, grep-r 14.3, grep-l 14.2. C layers:
+walk 2.8, +open/close 5.9, +fstat 6.7, read-exact
+(stat+malloc+read) 11.9, sa-style read (64K chunk
+readFull = data+EOF reads, dupe exact, no stat)
+12.8, +memmem -l 13.2, +scan/print -r 17.0,
+par8l 9.0, par8r count-only 11.9.
+
+Decomposition: sagrep-r 35.6 vs C-r 17.0 = 18.6ms
+gap = 36.7us/file; -l gap 16.1ms = 31.8us/file;
+--files gap vs C walk 3.3ms = 6.5us/file (walk
+concat/entry). Read+scan gap ~25us/file beyond
+C sa-style read. strace -c sagrep-r: readv 1012
+(~2/file data+EOF), openat 560, writev 981,
+close 551, mmap 259 / munmap 221 (smp dupe
+alloc/free arena churn), getdents64 78. grep-r:
+read 666, openat 552, fstat 590. rg-j1: readlink
+3641 storm.
+
+Surface split: ruili = policy gate + scoped
+readBoundBytes/walk denial (correctness, priced
+above; allow/audit gate ~0). Own surface =
+readWholeFileBuffer small-file dupe alloc+copy+
+free per file (55661 view still dupes), EOF second
+read, main.go pieces/writev flush (981 writev),
+walk concat. Parallel sci-shape priced negative
+twice (58811 gate-256 1.27x) vs C par8 win --
+consistent with smp alloc/free lock contention
+across workers, hypothesis to price.
+
+Design (JEV): scratch-view experiment -- view
+returns threadlocal chunk pointer for <64K files,
+no dupe, consume-before-next-read contract;
+measure sci-r/-l/-c paired vs landed binary.
+If win: proper new extern + gosla wiring only on
+consume-immediately seq paths (gather retains
+texts, must keep dupe view), verify + eight-grid
++ land. If no win: floor is syscall+scan, hand
+ruili scoped-walk item with numbers.
