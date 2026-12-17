@@ -3669,3 +3669,35 @@ consume-immediately seq paths (gather retains
 texts, must keep dupe view), verify + eight-grid
 + land. If no win: floor is syscall+scan, hand
 ruili scoped-walk item with numbers.
+
+## Segment 59342 scratch-view experiment (checkpoint, STOP 59533)
+
+Muse 59397 proceed; 59533/59535 STOP all sa
+six-end development. Checkpoint only, NOT landed,
+gate not run. Experiment: readWholeFileView in
+std_fs.zig returns threadlocal 64K chunk slice for
+files ending inside first chunk (no dupe alloc/
+copy/free); sa_fs_read_file_view wired to it.
+Patch: probes/patch-scratch-view.py. Blocker
+resolved: libsa_std.a must rebuild via full
+zig build -Doptimize=ReleaseFast + sa-std-static
+(Debug/ReleaseSafe lib alone panics cast-null
+rc134 on -r/--files, reproduced without patch;
+segment sci tree is old base ac1f9f29 + 22 files
+uncommitted segment patches, baked lib 36.5M).
+
+Readings paired ABAB 20 rounds load 6.8->6.5,
+median ms old->new, paired ratio: sci-r
+32.85->17.34 (0.516), sci-l 25.66->12.42 (0.507),
+sci-c 29.62->14.63 (0.550), sci-n 34.91->22.92
+(0.678), sci-i 34.98->21.78 (0.603), --files
+5.14->4.86 (1.089 layout noise, untouched).
+CMP-OK sci-r/-l/-c/--files byte-equal.
+Caveat: consume-before-next-read contract --
+retain callers (gather texts, multi-file) break;
+proper landing needs new extern + gosla wiring
+only on seq consume-immediately paths, windows
+mirror, JS shim, verify 43/44, eight-grid.
+None done (STOP). Ruili items: scoped grant
+breaks -r (0 lines all spellings); allow/audit
+gate ~0, not floor.
